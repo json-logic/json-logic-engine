@@ -4,6 +4,7 @@ import { OriginalImpl } from './constants.js'
 import { coerceArray } from './utilities/coerceArray.js'
 import { precoerceNumber } from './utilities/downgrade.js'
 import { splitPathMemoized } from './utilities/splitPath.js'
+import { isUnsafeKey, hasUnsafeKey } from './utilities/safeKey.js'
 
 /**
  * Turns an expression like { '+': [1, 2] } into a function that can be called with data.
@@ -53,11 +54,12 @@ function getMethod (logic, engine, methodName, above) {
       if (typeof optimizedArgs === 'function') return (data, abv) => called(optimizedArgs(data, abv), data, abv || above, engine)
       if ((methodName === 'var' || methodName === 'val') && engine.methods[methodName][OriginalImpl]) {
         if (!optimizedArgs && methodName !== 'val') return (data) => (data === null || typeof data === 'undefined' || (typeof data === 'function' && !engine.allowFunctions)) ? null : data
+        if (isUnsafeKey(optimizedArgs)) return (data, abv) => called(optimizedArgs, data, abv || above, engine)
         if (methodName === 'val' || typeof optimizedArgs === 'number' || (!optimizedArgs.includes('.') && !optimizedArgs.includes('\\'))) return singleLayer
 
         if (methodName === 'var' && !optimizedArgs.startsWith('../')) {
           const path = splitPathMemoized(String(optimizedArgs))
-          if (path.length === 2 || path.length === 3) return pathAccessor(path, engine)
+          if ((path.length === 2 || path.length === 3) && !hasUnsafeKey(path)) return pathAccessor(path, engine)
         }
       }
       return (data, abv) => called(optimizedArgs, data, abv || above, engine)
@@ -119,7 +121,7 @@ function pathAccessor (path, engine) {
  */
 function checkIdioms (logic, engine, above) {
   // Hyper-Optimizations for val calls.
-  if (logic.val && engine.methods.val[OriginalImpl] && Array.isArray(logic.val) && logic.val.length <= 3 && logic.val.every(i => typeof i !== 'object')) {
+  if (logic.val && engine.methods.val[OriginalImpl] && Array.isArray(logic.val) && logic.val.length <= 3 && logic.val.every(i => typeof i !== 'object') && !hasUnsafeKey(logic.val)) {
     if (logic.val.length >= 1) return pathAccessor(logic.val, engine)
   }
 
@@ -145,7 +147,8 @@ function checkIdioms (logic, engine, above) {
   }
 
   // Hyper-Optimizations for Comparison Operators.
-  for (const comparison in comparisons) {
+  // Own keys only: anything added to Object.prototype must not be taken for a comparison.
+  for (const comparison of Object.keys(comparisons)) {
     if (logic[comparison] && Array.isArray(logic[comparison]) && engine.methods[comparison][OriginalImpl]) {
       const _comparisonFunc = comparisons[comparison]
 
@@ -236,7 +239,7 @@ export function optimize (logic, engine, above = []) {
     // basically inlining the operation.
     const deterministic = !engine.disableInline && isDeterministic(logic, engine, { engine })
 
-    if (methodName in engine.methods) {
+    if (engine.methods[methodName]) {
       const result = getMethod(logic, engine, methodName, above)
       if (deterministic) return result()
       return result
