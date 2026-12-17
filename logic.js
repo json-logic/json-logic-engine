@@ -192,6 +192,6 @@ class LogicEngine {
   }
 }
 // The compiler can skip calling this for operands that are already booleans, as long as it is the stock one.
-LogicEngine.prototype.truthy.isStock = true
+Object.assign(LogicEngine.prototype.truthy, { isStock: true })
 
 export default LogicEngine

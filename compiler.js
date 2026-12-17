@@ -50,6 +50,7 @@ function compileTemplate (strings, ...items) {
  * @property {*} [values]
  * @property {Boolean} [avoidInlineAsync]
  * @property {string} [extraArguments]
+ * @property {number} [temporaries] How many temporaries (see `temporary`) the function being built has asked for so far.
  * @property {(strings: string[], ...items: any[]) => { compiled: string }} [compile] A function that can be used to compile a template.
  */
 
