@@ -53,6 +53,63 @@ export function assertAllowedDepth (item, depthAllowed = 0) {
 }
 
 /**
+ * The comparison operators' check in compiled code, for the non-strict operators.
+ * `prev` is the left operand, and is the first parameter on purpose: compiled code passes it as a variable that the
+ * right operand's own code may reassign, so it has to be read before the right operand is evaluated.
+ * @param {*} prev
+ * @param {*} item
+ * @returns {*} The right operand, adjusted where the operators' null handling requires it.
+ */
+export function checkOperands (prev, item) {
+  // Two real numbers need neither a check nor an adjustment.
+  // eslint-disable-next-line no-self-compare
+  if (typeof item === 'number' && typeof prev === 'number' && item === item && prev === prev) return item
+  // Two strings are compared as they are.
+  if (typeof item === 'string' && typeof prev === 'string') return item
+  return compareCheck(item, prev, false)
+}
+
+/**
+ * Applies the non-strict comparison operator with that index: <, <=, >, >=, ==, !=
+ * It is a switch, rather than a list of functions, so that it is small enough for the engine to inline into `chainLink`.
+ * @param {number} operator
+ * @param {*} a
+ * @param {*} b
+ * @returns {boolean}
+ */
+function applyOperator (operator, a, b) {
+  switch (operator) {
+    case 0: return a < b
+    case 1: return a <= b
+    case 2: return a > b
+    case 3: return a >= b
+    // eslint-disable-next-line eqeqeq
+    case 4: return a == b
+    // eslint-disable-next-line eqeqeq
+    default: return a != b
+  }
+}
+
+/**
+ * One link of a chained comparison such as `a < b < c`, in compiled code. This is the body of the interpreter's loop:
+ * the left operand is only checked on the first link, and it is the operand as it was given, not as it was adjusted.
+ * @param {number} operator Index into the list of the non-strict comparison operators: <, <=, >, >=, ==, !=
+ * @param {*} prev
+ * @param {*} current
+ * @param {boolean} first
+ * @returns {boolean}
+ */
+export function chainLink (operator, prev, current, first) {
+  // Two real numbers need no checks.
+  // eslint-disable-next-line no-self-compare
+  if (typeof prev === 'number' && typeof current === 'number' && prev === prev && current === current) return applyOperator(operator, prev, current)
+  if ((typeof current === 'string' || current === null) && (typeof prev === 'string' || prev === null)) if (!applyOperator(operator, prev, current)) return false
+  if (Number.isNaN(+precoerceNumber(current)) && prev !== null) throw NaN
+  if (first && Number.isNaN(+precoerceNumber(prev))) throw NaN
+  return applyOperator(operator, +prev, +current)
+}
+
+/**
  * Used to assert in compiled templates that when a numeric comparison is made, both values are numbers.
  * @param {*} item
  * @param {*} prev

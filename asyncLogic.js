@@ -9,6 +9,7 @@ import { buildAsync } from './compiler.js'
 import omitUndefined from './utilities/omitUndefined.js'
 import { optimize } from './async_optimizer.js'
 import { coerceArray } from './utilities/coerceArray.js'
+import { createMethodTable } from './utilities/methodTable.js'
 
 /**
  * An engine capable of running asynchronous JSON Logic.
@@ -29,7 +30,8 @@ class AsyncLogicEngine {
     methods = defaultMethods,
     options = { disableInline: false, disableInterpretedOptimization: false, permissive: false, maxDepth: 0, maxArrayLength: 1 << 15, maxStringLength: 1 << 16 }
   ) {
-    this.methods = { ...methods }
+    // Otherwise inherited names such as `constructor` or `__proto__` would look like operators.
+    this.methods = createMethodTable(methods)
     /** @type {{disableInline?: Boolean, disableInterpretedOptimization?: Boolean, maxDepth?: number, maxArrayLength?: number, maxStringLength?: number}} */
     this.options = { disableInline: options.disableInline, disableInterpretedOptimization: options.disableInterpretedOptimization, maxDepth: options.maxDepth || 0, maxArrayLength: options.maxArrayLength || (1 << 15), maxStringLength: options.maxStringLength || (1 << 16) }
     this.disableInline = options.disableInline
@@ -42,7 +44,7 @@ class AsyncLogicEngine {
 
     if (!this.isData) {
       if (!options.permissive) this.isData = () => false
-      else this.isData = (data, key) => !(key in this.methods)
+      else this.isData = (data, key) => !this.methods[key]
     }
 
     this.fallback.isData = this.isData
@@ -231,4 +233,7 @@ class AsyncLogicEngine {
     return (typeof constructedFunction === 'function' || top === true) ? result : constructedFunction
   }
 }
+// The compiler can skip calling this for operands that are already booleans, as long as it is the stock one.
+AsyncLogicEngine.prototype.truthy.isStock = true
+
 export default AsyncLogicEngine

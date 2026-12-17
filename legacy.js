@@ -1,7 +1,8 @@
 'use strict'
-import { buildString } from './compiler.js'
+import { buildString, temporary } from './compiler.js'
 import { splitPathMemoized } from './utilities/splitPath.js'
 import chainingSupported from './utilities/chainingSupported.js'
+import { read, hasUnsafeKey } from './utilities/safeKey.js'
 import { Sync, OriginalImpl, Compiled } from './constants.js'
 
 /** @type {Record<'get' | 'missing' | 'missing_some' | 'var', { method: (...args) => any }>} **/
@@ -15,7 +16,7 @@ const legacyMethods = {
       for (let i = 0; i < subProps.length; i++) {
         if (data === null || data === undefined) return notFound
         // Descending into context
-        data = data[subProps[i]]
+        data = read(data, subProps[i])
         if (data === undefined) return notFound
       }
 
@@ -37,6 +38,7 @@ const legacyMethods = {
 
         key = key.toString()
         const pieces = splitPathMemoized(key)
+        if (hasUnsafeKey(pieces)) return false
         if (!chainingSupported()) {
           return `(((a,b) => (typeof a === 'undefined' || a === null) ? b : a)(${pieces.reduce(
                 (text, i) => `((a) => a === null || a === undefined ? undefined : a[${JSON.stringify(i)}])(${text})`,
@@ -81,7 +83,7 @@ const legacyMethods = {
         if (context === null || context === undefined) return notFound
 
         // Descending into context
-        context = context[subProps[i]]
+        context = read(context, subProps[i])
         if (context === undefined) return notFound
       }
 
@@ -115,19 +117,22 @@ const legacyMethods = {
         if (key.includes('../')) return false
 
         const pieces = splitPathMemoized(key)
+        if (hasUnsafeKey(pieces)) return false
 
         // support older versions of node
         if (!chainingSupported()) {
-          const res = `((((a,b) => (typeof a === 'undefined' || a === null) ? b : a)(${pieces.reduce(
+          const res = `((((a,b) => typeof a === 'undefined' ? b : a)(${pieces.reduce(
               (text, i) => `((a) => a === null || a === undefined ? undefined : a[${JSON.stringify(i)}])(${text})`,
               '(context)'
             )}, ${buildString(defaultValue, buildState)})))`
           if (buildState.engine.allowFunctions) return res
           return `(typeof (prev = ${res}) === 'function' ? null : prev)`
         }
-        const res = `(context${pieces
-            .map((i) => `?.[${JSON.stringify(i)}]`)
-            .join('')} ?? ${buildString(defaultValue, buildState)})`
+        // The default is for a value that is not there; a value that is null is returned as it is.
+        const path = `context${pieces.map((i) => `?.[${JSON.stringify(i)}]`).join('')}`
+        const res = defaultValue === null
+          ? `(${path} ?? null)`
+          : `((prev = ${path}) === undefined ? ${buildString(defaultValue, buildState)} : prev)`
         if (buildState.engine.allowFunctions) return res
         return `(typeof (prev = ${res}) === 'function' ? null : prev)`
       }
@@ -153,7 +158,7 @@ const legacyMethods = {
             found = false
             break
           }
-          data = data[path[j]]
+          data = read(data, path[j])
           if (data === undefined) {
             found = false
             break
@@ -167,9 +172,20 @@ const legacyMethods = {
     compile: (data, buildState) => {
       if (!Array.isArray(data)) return false
       if (data.length === 0) return buildState.compile`[]`
-      if (data.length === 1 && typeof data[0] === 'string' && !data[0].includes('.')) return buildState.compile`(context || 0)[${data[0]}] === undefined ? [${data[0]}] : []`
-      if (data.length === 2 && typeof data[0] === 'string' && typeof data[1] === 'string' && !data[0].includes('.') && !data[1].includes('.')) return buildState.compile`(context || 0)[${data[0]}] === undefined ? (context || 0)[${data[1]}] === undefined ? [${data[0]}, ${data[1]}] : [${data[0]}] : (context || 0)[${data[1]}] === undefined ? [${data[1]}] : []`
-      return false
+      // Only keys that are known now; a key that is worked out when the rule runs is left to the method.
+      if (!data.every(key => typeof key === 'string' || typeof key === 'number')) return false
+      const paths = data.map(key => splitPathMemoized(String(key)))
+      if (paths.some(path => hasUnsafeKey(path))) return false
+
+      // This follows the method step by step: a step is only taken from something truthy, and ends the search if it finds undefined.
+      const walker = temporary(buildState)
+      // A key with nothing in it has no steps to take, and so is always found (as it is in the method).
+      const found = (path) => !path.length ? 'true' : `(${walker} = context) && ${path.map(key => `(${walker} = ${walker}[${JSON.stringify(key)}]) !== undefined`).join(` && ${walker} && `)}`
+      const label = (key) => buildString(key, buildState)
+      if (data.length === 1) return { [Compiled]: `(${found(paths[0])} ? [] : [${label(data[0])}])` }
+
+      const list = temporary(buildState)
+      return { [Compiled]: `(${list} = [], ${paths.map((path, i) => `${found(path)} || ${list}.push(${label(data[i])})`).join(', ')}, ${list})` }
     },
     deterministic: (data, buildState) => {
       if (Array.isArray(data) && data.length === 0) return true

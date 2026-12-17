@@ -11,7 +11,7 @@ import {
 import asyncIterators from './async_iterators.js'
 import { coerceArray } from './utilities/coerceArray.js'
 import { countArguments } from './utilities/countArguments.js'
-import { precoerceNumber, assertSize, compareCheck, assertAllowedDepth } from './utilities/downgrade.js'
+import { precoerceNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth } from './utilities/downgrade.js'
 
 /**
  * Provides a simple way to compile logic into a function that can be run.
@@ -135,6 +135,40 @@ function isDeepSync (method, engine) {
 }
 
 /**
+ * Gives out the name of a variable that only the caller's generated code uses (declared automatically; see processBuiltString).
+ * Unlike `prev`, which is shared, nothing else can overwrite it while the caller's code is running.
+ * @param {BuildState} buildState
+ * @returns {string}
+ */
+export function temporary (buildState) {
+  buildState.temporaries = (buildState.temporaries || 0) + 1
+  return `_t${buildState.temporaries}`
+}
+
+/**
+ * Marks where the result of an inlined async call will be substituted into the generated code.
+ * It uses NUL characters, because every string literal in the generated code goes through JSON.stringify,
+ * which always escapes NUL; so this text can't appear in a rule's own strings.
+ * @param {number} index
+ */
+function placeholder (index) {
+  return `\u0000${index}\u0000`
+}
+
+/**
+ * Async calls are started while the code is being built, and are only awaited at the end (or when the compiled function runs).
+ * If building fails in between, nothing would ever listen to a rejection, and Node terminates the process on those.
+ * This marks the rejection as handled; whoever awaits the promise later still receives it.
+ * @template T
+ * @param {Promise<T>} promise
+ * @returns {Promise<T>}
+ */
+function unhandledSafe (promise) {
+  promise.catch(() => {})
+  return promise
+}
+
+/**
  * Builds the string for the function that will be evaluated.
  * @param {*} method
  * @param {BuildState} buildState
@@ -149,7 +183,8 @@ function buildString (method, buildState = {}) {
     engine
   } = buildState
   function pushValue (value, preserveObject = false) {
-    if (isPrimitive(value, preserveObject)) return JSON.stringify(value)
+    // JSON has no negative zero, so it needs writing out.
+    if (isPrimitive(value, preserveObject)) return value === 0 && 1 / value < 0 ? '-0' : JSON.stringify(value)
     values.push(value)
     return `values[${values.length - 1}]`
   }
@@ -191,11 +226,11 @@ function buildString (method, buildState = {}) {
       if (isDeepSync(method, engine)) {
         return pushValue((engine.fallback || engine).run(method), true)
       } else if (!buildState.avoidInlineAsync) {
-        processing.push(engine.run(method).then((i) => pushValue(i)))
-        return `__%%%${processing.length - 1}%%%__`
+        processing.push(unhandledSafe(engine.run(method).then((i) => pushValue(i))))
+        return placeholder(processing.length - 1)
       } else {
         buildState.asyncDetected = true
-        return `(await ${pushValue(engine.run(method))})`
+        return `(await ${pushValue(unhandledSafe(engine.run(method)))})`
       }
     }
 
@@ -297,6 +332,24 @@ async function buildAsync (method, buildState = {}) {
   return processBuiltString(method, str, buildState)
 }
 
+// The names that the generated code may refer to; see processBuiltString.
+const SCOPE_NAMES = ['values', 'methods', 'notTraversed', 'asyncIterators', 'engine', 'above', 'coerceArray', 'precoerceNumber', 'assertSize', 'compareCheck', 'checkOperands', 'chainLink', 'assertAllowedDepth']
+const LITERAL = /^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|"(?:[^"\\]|\\.)*")$/
+const VALUE_REFERENCE = /^values\[(\d+)\]$/
+
+/**
+ * When the whole rule folded into a constant (a JSON literal, or a reference to one of the pushed values),
+ * the function is just that constant, and compiling source for it with eval would be wasted work.
+ * @param {string} str
+ * @param {any[]} values
+ * @returns {{ value: any } | undefined}
+ */
+function asConstant (str, values) {
+  if (LITERAL.test(str)) return { value: JSON.parse(str) }
+  const reference = VALUE_REFERENCE.exec(str)
+  if (reference) return { value: values[+reference[1]] }
+}
+
 /**
  * Takes the string that's been generated and does some post-processing on it to be evaluated.
  * @param {*} method
@@ -315,16 +368,28 @@ function processBuiltString (method, str, buildState) {
 
   const above = []
 
+  // The replacer is a function so that `$'`, `` $` `` and `$&` in a result are not interpreted as replacement patterns.
   processing.forEach((item, x) => {
-    str = str.replace(`__%%%${x}%%%__`, item)
+    str = str.replace(placeholder(x), () => item)
   })
 
-  const final = `(values, methods, notTraversed, asyncIterators, engine, above, coerceArray, precoerceNumber, assertSize, compareCheck, assertAllowedDepth) => ${buildState.asyncDetected ? 'async' : ''} (context ${buildState.extraArguments ? ',' + buildState.extraArguments : ''}) => { ${str.includes('prev') ? 'let prev;' : ''} const result = ${str}; return result }`
+  if (!buildState.asyncDetected) {
+    const constant = asConstant(str, values)
+    if (constant) return Object.assign(() => constant.value, { [Sync]: true, deterministic: true, aboveDetected: false })
+  }
+
+  // Only the helpers that the code refers to are declared (a name that merely appears inside a string is harmless);
+  // compiling the source dominates the cost of building, and the full list was about half of the text of a small rule.
+  const scope = { values, methods, notTraversed, asyncIterators, engine, above, coerceArray, precoerceNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth }
+  const used = SCOPE_NAMES.filter((name) => str.includes(name))
+  // Temporaries that the compilers asked for by name (see the comparison operators) are declared next to `prev`.
+  const temporaries = [...new Set(str.match(/\b_t\d+\b/g) || [])]
+  const final = `(${used.join(', ')}) => ${buildState.asyncDetected ? 'async' : ''} (context ${buildState.extraArguments ? ',' + buildState.extraArguments : ''}) => { ${str.includes('prev') ? 'let prev;' : ''} ${temporaries.length ? 'let ' + temporaries.join(', ') + ';' : ''} const result = ${str}; return result }`
   // console.log(str)
   // console.log(final)
   // eslint-disable-next-line no-eval
   return Object.assign(
-    (typeof globalThis !== 'undefined' ? globalThis : global).eval(final)(values, methods, notTraversed, asyncIterators, engine, above, coerceArray, precoerceNumber, assertSize, compareCheck, assertAllowedDepth), {
+    (typeof globalThis !== 'undefined' ? globalThis : global).eval(final)(...used.map((name) => scope[name])), {
       [Sync]: !buildState.asyncDetected,
       deterministic: !str.includes('('),
       aboveDetected: typeof str === 'string' && str.includes(', above')
@@ -334,6 +399,7 @@ function processBuiltString (method, str, buildState) {
 export { build }
 export { buildAsync }
 export { buildString }
+export { processBuiltString }
 
 export default {
   build,

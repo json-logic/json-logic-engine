@@ -1,5 +1,6 @@
 import LogicEngine from './logic.js'
 import AsyncLogicEngine from './asyncLogic.js'
+import { createMethodTable } from './utilities/methodTable.js'
 
 /**
  * @param {string[]} keep
@@ -19,7 +20,7 @@ function pick (keep, obj) {
  * @returns {(...args: any[]) => (...args: any[]) => any}
  */
 export function asLogicSync (functions, keep = ['var'], engine = new LogicEngine()) {
-  engine.methods = pick(keep, engine.methods)
+  engine.methods = createMethodTable(pick(keep, engine.methods))
   engine.addMethod('list', i => [].concat(i))
   Object.keys(functions).forEach(i => engine.addMethod(i, data => functions[i](...data)))
   return engine.build.bind(engine)

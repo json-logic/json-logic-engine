@@ -4,6 +4,7 @@ import { map } from './async_iterators.js'
 import { isSync, Sync, OriginalImpl } from './constants.js'
 import declareSync from './utilities/declareSync.js'
 import { coerceArray } from './utilities/coerceArray.js'
+import { isUnsafeKey } from './utilities/safeKey.js'
 
 /**
  * Turns an expression like { '+': [1, 2] } into a function that can be called with data.
@@ -51,7 +52,7 @@ function getMethod (logic, engine, methodName, above) {
 
     if (isSync(optimizedArgs) && (method.method || method[Sync])) {
       const called = method.method ? method.method : method
-      if ((methodName === 'var' || methodName === 'val') && engine.methods[methodName][OriginalImpl] && ((typeof optimizedArgs === 'string' && !optimizedArgs.includes('.') && !optimizedArgs.includes('\\')) || !optimizedArgs || typeof optimizedArgs === 'number')) {
+      if ((methodName === 'var' || methodName === 'val') && engine.methods[methodName][OriginalImpl] && !isUnsafeKey(optimizedArgs) && ((typeof optimizedArgs === 'string' && !optimizedArgs.includes('.') && !optimizedArgs.includes('\\')) || !optimizedArgs || typeof optimizedArgs === 'number')) {
         if (!optimizedArgs && methodName !== 'val') return declareSync((data) => !data || typeof data === 'undefined' || (typeof data === 'function' && !engine.allowFunctions) ? null : data)
         return declareSync((data) => !data || typeof data[optimizedArgs] === 'undefined' || (typeof data[optimizedArgs] === 'function' && !engine.allowFunctions) ? null : data[optimizedArgs])
       }
@@ -97,7 +98,7 @@ export function optimize (logic, engine, above = []) {
     // basically inlining the operation.
     const deterministic = !engine.disableInline && isDeterministic(logic, engine, { engine })
 
-    if (methodName in engine.methods) {
+    if (engine.methods[methodName]) {
       const result = getMethod(logic, engine, methodName, above)
       if (deterministic) {
         let computed

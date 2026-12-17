@@ -4,10 +4,11 @@
 import asyncIterators from './async_iterators.js'
 import { Sync, isSync, Unfound, OriginalImpl, Compiled } from './constants.js'
 import declareSync from './utilities/declareSync.js'
-import { build, buildString } from './compiler.js'
+import { build, buildString, processBuiltString, temporary } from './compiler.js'
 import chainingSupported from './utilities/chainingSupported.js'
 import legacyMethods from './legacy.js'
 import { precoerceNumber, assertAllowedDepth } from './utilities/downgrade.js'
+import { readable, read, allStaticSafeKeys } from './utilities/safeKey.js'
 
 const INVALID_ARGUMENTS = { type: 'Invalid Arguments' }
 
@@ -56,6 +57,22 @@ function isSyncDeep (method, engine, buildState) {
 }
 
 /**
+ * What to call in the generated code to test the truthiness of an operand.
+ * An operator that always returns a boolean (see `returnsBoolean`) doesn't need to go through `engine.truthy`,
+ * as long as that is the stock one (which returns a boolean as it is).
+ * @param {*} item The operand, as it is in the logic.
+ * @param {import('./compiler.js').BuildState} buildState
+ */
+function truthyFor (item, buildState) {
+  const { engine } = buildState
+  if (item && typeof item === 'object' && !Array.isArray(item) && engine.truthy && engine.truthy.isStock) {
+    const keys = Object.keys(item)
+    if (keys.length === 1 && engine.methods[keys[0]] && engine.methods[keys[0]].returnsBoolean) return { [Compiled]: '' }
+  }
+  return { [Compiled]: 'engine.truthy' }
+}
+
+/**
  * Runs the logic with the given data.
  */
 function runOptimizedOrFallback (logic, engine, data, above) {
@@ -71,6 +88,8 @@ function runOptimizedOrFallback (logic, engine, data, above) {
   return engine.run(logic, data, { above })
 }
 
+// The order matters: it is the operator's index in `chainLink`.
+const chainOperators = ['<', '<=', '>', '>=', '==', '!=']
 const oldAll = createArrayIterativeMethod('every', true)
 const defaultMethods = {
   '+': (data) => {
@@ -274,7 +293,7 @@ const defaultMethods = {
       let res = buildState.compile``
       if (Array.isArray(data)) {
         if (!data.length) return buildState.compile`null`
-        for (let i = 0; i < data.length; i++) res = buildState.compile`${res} engine.truthy(prev = ${data[i]}) ? prev : `
+        for (let i = 0; i < data.length; i++) res = buildState.compile`${res} ${truthyFor(data[i], buildState)}(prev = ${data[i]}) ? prev : `
         res = buildState.compile`${res} prev`
         return res
       }
@@ -315,7 +334,8 @@ const defaultMethods = {
       if (Array.isArray(data) && data.length) {
         return `(${data.map((i, x) => {
           const built = buildString(i, buildState)
-          if (Array.isArray(i) || !i || typeof i !== 'object' || x === data.length - 1) return built
+          // Every operand that is code is parenthesized, the last one too: `??` can't be mixed with `||` or `&&` unless they are.
+          if (Array.isArray(i) || !i || typeof i !== 'object') return built
           return '(' + built + ')'
         }).join(' ?? ')})`
       }
@@ -436,7 +456,7 @@ const defaultMethods = {
       let res = buildState.compile``
       if (Array.isArray(data)) {
         if (!data.length) return buildState.compile`null`
-        for (let i = 0; i < data.length; i++) res = buildState.compile`${res} !engine.truthy(prev = ${data[i]}) ? prev : `
+        for (let i = 0; i < data.length; i++) res = buildState.compile`${res} !${truthyFor(data[i], buildState)}(prev = ${data[i]}) ? prev : `
         res = buildState.compile`${res} prev`
         return res
       }
@@ -485,9 +505,9 @@ const defaultMethods = {
       if (Array.isArray(args) && args.length === 1 && !Array.isArray(args[0])) args = args[0]
       // A unary optimization
       if (!Array.isArray(args)) {
-        if (unFound && !(context && args in context)) return unFound
+        if (unFound && !(context && args in context && readable(context, args))) return unFound
         if (context === null || context === undefined) return null
-        const result = context[args]
+        const result = read(context, args)
         if (typeof result === 'undefined') return null
         return result
       }
@@ -509,9 +529,9 @@ const defaultMethods = {
       }
       // This block handles traversing the path
       for (let i = start; i < args.length; i++) {
-        if (unFound && !(result && args[i] in result)) return unFound
+        if (unFound && !(result && args[i] in result && readable(result, args[i]))) return unFound
         if (result === null || result === undefined) return null
-        result = result[args[i]]
+        result = read(result, args[i])
       }
       if (typeof result === 'undefined') return unFound
       if (typeof result === 'function' && !engine.allowFunctions) return unFound
@@ -545,6 +565,8 @@ const defaultMethods = {
         return false
       }
       if (Array.isArray(data) && data.length === 1) data = data[0]
+      // Only literal keys are read without a check; anything dynamic, or that reaches the prototype chain, is left to the method.
+      if (!allStaticSafeKeys(Array.isArray(data) ? data : [data])) return false
       if (data === null) return wrapNull(buildState.compile`context`)
       if (!Array.isArray(data)) {
         if (chainingSupported()) return wrapNull(buildState.compile`context?.[${data}]`)
@@ -596,13 +618,15 @@ const defaultMethods = {
     asyncMethod: async (args, context, above, engine) => {
       if (Array.isArray(args)) {
         const first = await engine.run(args[0], context, above)
-        if (Array.isArray(first) && first.length === 0) return false
+        // As in the synchronous method, a list that is missing (or otherwise falsy) counts as an empty one.
+        if (!first || (Array.isArray(first) && first.length === 0)) return false
       }
       return oldAll.asyncMethod(args, context, above, engine)
     },
     compile: (data, buildState) => {
       if (!Array.isArray(data)) return false
-      return buildState.compile`Array.isArray(prev = ${data[0]}) && prev.length === 0 ? false : ${oldAll.compile([{ [Compiled]: 'prev' }, data[1]], buildState)}`
+      // Like the method, a list that is missing (or otherwise falsy) counts as an empty one, and `all` is false for an empty list.
+      return buildState.compile`!(prev = ${data[0]}) || (Array.isArray(prev) && prev.length === 0) ? false : ${oldAll.compile([{ [Compiled]: 'prev' }, data[1]], buildState)}`
     },
     deterministic: oldAll.deterministic,
     lazy: oldAll.lazy
@@ -653,9 +677,20 @@ const defaultMethods = {
         extraArguments: 'above',
         avoidInlineAsync: true
       }
-      mapper = build(mapper, mapState)
-      const aboveArray = mapper.aboveDetected ? '[null, context, above]' : 'null'
+      const body = buildString(mapper, mapState)
+      // The names of the temporaries have to stay unique across the whole function, now that the mapper's code may be part of it.
+      buildState.temporaries = mapState.temporaries
       const verifyAccumulator = buildState.engine.options.maxDepth === Infinity ? '' : 'assertAllowedDepth'
+
+      // Plain synchronous code that has no use for the scopes above it goes right into the callback, instead of being called through `methods`.
+      if (!(async && (mapState.asyncDetected || selector.includes('await'))) && !body.includes(', above')) {
+        const call = `((context) => { ${body.includes('prev') ? 'let prev; ' : ''}return ${body} })({ accumulator: a, current: b })`
+        if (typeof defaultValue !== 'undefined') return `(${selector} || []).reduce((a,b) => ${verifyAccumulator}(${call}), ${verifyAccumulator}(${defaultValue}))`
+        return `(${selector} || []).reduce((a,b) => ${verifyAccumulator}(${call}))`
+      }
+
+      mapper = processBuiltString(mapper, body, mapState)
+      const aboveArray = mapper.aboveDetected ? '[null, context, above]' : 'null'
       buildState.methods.push(mapper)
 
       if (async) {
@@ -739,7 +774,14 @@ const defaultMethods = {
       if (typeof data === 'number') return '"' + JSON.stringify(data) + '"'
       if (!Array.isArray(data)) return false
       let res = buildState.compile`''`
-      for (let i = 0; i < data.length; i++) res = buildState.compile`${res} + ${data[i]}`
+      for (let i = 0; i < data.length; i++) {
+        const item = data[i]
+        // Like the interpreter, nulls are left out rather than written as "null".
+        if (item === null) continue
+        // Literals can't be null; anything else is only known when it runs.
+        if (typeof item !== 'object' || Array.isArray(item)) res = buildState.compile`${res} + ${item}`
+        else res = buildState.compile`${res} + ((prev = ${item}) == null ? '' : prev)`
+      }
       return buildState.compile`(${res})`
     }
   },
@@ -761,7 +803,7 @@ const defaultMethods = {
     },
     compile: (args, buildState) => {
       let res = buildState.compile`${args[0]}`
-      for (let i = 1; i < args.length; i++) res = buildState.compile`${build(args[i], { ...buildState, extraArguments: 'above' })}(${res}, [null, context, above])`
+      for (let i = 1; i < args.length; i++) res = buildState.compile`${build(args[i], { ...buildState, extraArguments: 'above', avoidInlineAsync: true })}(${res}, [null, context, above])`
       return res
     },
     deterministic: (data, buildState) => {
@@ -833,6 +875,7 @@ function createComparator (name, func) {
   const opStr = { [Compiled]: name }
   const strict = name.length === 3
   return {
+    returnsBoolean: true,
     method: (args, context, above, engine) => {
       if (!Array.isArray(args) || args.length <= 1) throw INVALID_ARGUMENTS
       if (args.length === 2) {
@@ -878,10 +921,22 @@ function createComparator (name, func) {
     compile: (data, buildState) => {
       if (!Array.isArray(data)) return false
       if (data.length < 2) return false
-      if (data.length === 2) return buildState.compile`((prev = ${data[0]}) ${opStr} compareCheck(${data[1]}, prev, ${strict}))`
-      let res = buildState.compile`((prev = ${data[0]}) ${opStr} (prev = compareCheck(${data[1]}, prev, ${strict})))`
-      for (let i = 2; i < data.length; i++) res = buildState.compile`(${res} && prev ${opStr} (prev = compareCheck(${data[i]}, prev, ${strict})))`
-      return res
+      // The strict operators compare the values as they are; there is nothing to check.
+      if (strict) {
+        // Each operand is parenthesized: some compile to a bare ternary, which `===` would otherwise bind to only partly.
+        if (data.length === 2) return buildState.compile`((${data[0]}) ${opStr} (${data[1]}))`
+        let res = buildState.compile`((prev = ${data[0]}) ${opStr} (prev = ${data[1]}))`
+        for (let i = 2; i < data.length; i++) res = buildState.compile`(${res} && prev ${opStr} (prev = ${data[i]}))`
+        return res
+      }
+      // The left operand is passed first, so that it is read before the right operand's code can reassign `prev`.
+      if (data.length === 2) return buildState.compile`((prev = ${data[0]}) ${opStr} checkOperands(prev, ${data[1]}))`
+      // A chain such as `a < b < c`. Every operand gets a temporary of its own, so that no operand's code can overwrite another's.
+      const operator = chainOperators.indexOf(name)
+      const names = data.map(() => ({ [Compiled]: temporary(buildState) }))
+      let res = buildState.compile`(${names[0]} = ${data[0]}, ${names[1]} = ${data[1]}, chainLink(${{ [Compiled]: String(operator) }}, ${names[0]}, ${names[1]}, true)`
+      for (let i = 2; i < data.length; i++) res = buildState.compile`${res} && (${names[i]} = ${data[i]}, chainLink(${{ [Compiled]: String(operator) }}, ${names[i - 1]}, ${names[i]}, false))`
+      return buildState.compile`${res})`
     },
     [OriginalImpl]: true,
     [Sync]: (data, buildState) => isSyncDeep(data, buildState.engine, buildState),
@@ -940,7 +995,22 @@ function createArrayIterativeMethod (name, useTruthy = false) {
         extraArguments: 'index, above'
       }
 
-      const method = build(mapper, mapState)
+      const body = buildString(mapper, mapState)
+      // The names of the temporaries have to stay unique across the whole function, now that the mapper's code is part of it.
+      buildState.temporaries = mapState.temporaries
+
+      // When the mapper is plain synchronous code that has no use for the scopes above it, its code goes right into the callback.
+      // That saves a call (through `methods`) for every item, and lets the engine see the whole loop at once.
+      if (!mapState.asyncDetected && !body.includes(', above')) {
+        const test = useTruthy ? truthyFor(mapper, buildState) : { [Compiled]: '' }
+        const declare = { [Compiled]: body.includes('prev') ? 'let prev; ' : '' }
+        // `map` is faster as a loop (for the small arrays that are typical, about twice as fast as the built-in), but the others are not.
+        // Like the built-in, the loop leaves out the holes of an array that has them, and keeps them in the result.
+        if (name === 'map') return buildState.compile`((_list) => { const _out = new Array(_list.length); for (let index = 0; index < _list.length; index++) { if (!(index in _list)) continue; const context = _list[index]; ${declare}_out[index] = ${{ [Compiled]: body }} } return _out })(Array.isArray(prev = ${selector}) ? prev : [])`
+        return buildState.compile`(Array.isArray(prev = ${selector}) ? prev : [])[${name}]((context, index) => { ${declare}return ${test}(${{ [Compiled]: body }}) })`
+      }
+
+      const method = processBuiltString(mapper, body, mapState)
       const aboveArray = method.aboveDetected ? buildState.compile`[{ iterator: z, index: x }, context, above]` : buildState.compile`null`
       const useTruthyMethod = useTruthy ? buildState.compile`engine.truthy` : buildState.compile``
 
@@ -984,7 +1054,7 @@ defaultMethods.if.compile = function (data, buildState) {
   while (data.length) {
     const condition = data.shift()
     const onTrue = data.shift()
-    res = buildState.compile`${res} engine.truthy(${condition}) ? ${onTrue} : `
+    res = buildState.compile`${res} ${truthyFor(condition, buildState)}(${condition}) ? ${onTrue} : `
   }
 
   return buildState.compile`(${res} ${onFalse})`
@@ -1038,6 +1108,12 @@ defaultMethods['%'].compile = function (data, buildState) {
 defaultMethods.in.compile = function (data, buildState) {
   if (!Array.isArray(data)) return false
   const list = data[1]
+  // A short list of literals becomes a chain of comparisons: nothing is allocated, and nothing has to be searched.
+  // (`includes` and `===` only differ for NaN, which a literal list from JSON cannot contain.)
+  if (Array.isArray(list) && list.length <= 16 && list.every(i => i === null || typeof i === 'string' || typeof i === 'boolean' || (typeof i === 'number' && !Number.isNaN(i)))) {
+    if (!list.length) return buildState.compile`(${data[0]}, false)`
+    return buildState.compile`((prev = ${data[0]}) === ${list[0]}${{ [Compiled]: list.slice(1).map(i => ` || prev === ${JSON.stringify(i)}`).join('') }})`
+  }
   // A long list of literals becomes a Set, built once at compile time. Set#has hashes a string the first time it sees
   // it, and on Node 26 that costs as much as scanning about 256 short strings, so shorter lists compile as before.
   // Set#has and Array#includes both compare by SameValueZero, so the answer is the same.
@@ -1085,18 +1161,21 @@ defaultMethods['!'].compile = function (
   data,
   buildState
 ) {
-  if (Array.isArray(data)) return buildState.compile`(!engine.truthy(${data[0]}))`
-  return buildState.compile`(!engine.truthy(${data}))`
+  if (Array.isArray(data)) return buildState.compile`(!${truthyFor(data[0], buildState)}(${data[0]}))`
+  return buildState.compile`(!${truthyFor(data, buildState)}(${data}))`
 }
 
 defaultMethods.not = defaultMethods['!']
 
 // @ts-ignore Allow custom attribute
 defaultMethods['!!'].compile = function (data, buildState) {
-  if (Array.isArray(data)) return buildState.compile`(!!engine.truthy(${data[0]}))`
-  return buildState.compile`(!!engine.truthy(${data}))`
+  if (Array.isArray(data)) return buildState.compile`(!!${truthyFor(data[0], buildState)}(${data[0]}))`
+  return buildState.compile`(!!${truthyFor(data, buildState)}(${data}))`
 }
 defaultMethods.none.deterministic = defaultMethods.some.deterministic
+
+// These always return a boolean, which lets compiled code skip `engine.truthy` for them (see truthyFor).
+for (const name of ['in', '!', '!!', 'some', 'all', 'none']) defaultMethods[name].returnsBoolean = true
 
 // @ts-ignore
 defaultMethods.throw.deterministic = (data, buildState) => {
