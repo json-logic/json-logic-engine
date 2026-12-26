@@ -224,8 +224,6 @@ engine.run({ '>': [{ val: 'age' }, 18] }, { age: 21 }) // => true
 
 Same rules, same API, about 5 kB minified and gzipped. It interprets rather than compiles, so reach for the main package when speed matters most.
 
-There is also a separate package, [`json-logic-engine-slim`](https://www.npmjs.com/package/json-logic-engine-slim) (~4kB gzipped), which provides core functionality with a smaller footprint.
-
 ---
 
 ## Migrating from json-logic-js
