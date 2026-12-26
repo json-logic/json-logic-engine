@@ -206,7 +206,7 @@ const engine = new LogicEngine(undefined, { maxIterations: 100000 })
 | `maxDepth` | `0` | How deeply a `reduce` accumulator can nest |
 | `maxRuleDepth` | `500` | How deeply the rule's JSON can be nested, counting objects and lists |
 
-It works with async rules too, and every evaluation gets its own budget. Set any limit to `Infinity` to turn it off.
+Set any limit to `Infinity` to turn it off.
 
 ---
 
