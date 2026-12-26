@@ -30,12 +30,12 @@ class AsyncLogicEngine {
    */
   constructor (
     methods = defaultMethods,
-    options = { disableInline: false, disableInterpretedOptimization: false, permissive: false, maxDepth: 0, maxArrayLength: 1 << 15, maxStringLength: 1 << 16, maxIterations: DEFAULT_MAX_ITERATIONS, maxRuleDepth: 500 }
+    options = { disableInline: false, disableInterpretedOptimization: false, permissive: false, maxDepth: 0, maxArrayLength: 1 << 15, maxStringLength: 1 << 22, maxIterations: DEFAULT_MAX_ITERATIONS, maxRuleDepth: 500 }
   ) {
     // Otherwise inherited names such as `constructor` or `__proto__` would look like operators.
     this.methods = createMethodTable(methods)
     /** @type {{disableInline?: Boolean, disableInterpretedOptimization?: Boolean, maxDepth?: number, maxArrayLength?: number, maxStringLength?: number, maxIterations?: number, maxRuleDepth?: number}} */
-    this.options = { disableInline: options.disableInline, disableInterpretedOptimization: options.disableInterpretedOptimization, maxDepth: options.maxDepth || 0, maxArrayLength: options.maxArrayLength || (1 << 15), maxStringLength: options.maxStringLength || (1 << 16), maxIterations: typeof options.maxIterations === 'number' ? options.maxIterations : DEFAULT_MAX_ITERATIONS, maxRuleDepth: options.maxRuleDepth || 500 }
+    this.options = { disableInline: options.disableInline, disableInterpretedOptimization: options.disableInterpretedOptimization, maxDepth: options.maxDepth || 0, maxArrayLength: options.maxArrayLength || (1 << 15), maxStringLength: options.maxStringLength || (1 << 22), maxIterations: typeof options.maxIterations === 'number' ? options.maxIterations : DEFAULT_MAX_ITERATIONS, maxRuleDepth: options.maxRuleDepth || 500 }
     this.disableInline = options.disableInline
     this.disableInterpretedOptimization = options.disableInterpretedOptimization
     // With a limit, nothing can be charged outside of an evaluation, so the budget is empty until one starts.

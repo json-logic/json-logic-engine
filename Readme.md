@@ -202,7 +202,7 @@ const engine = new LogicEngine(undefined, { maxIterations: 100000 })
 |---|---|---|
 | `maxIterations` | `1000000` | Total loop steps in one evaluation, nested loops included |
 | `maxArrayLength` | `32768` | The size of any list that is looped over or merged |
-| `maxStringLength` | `65536` | The size of any string built with `cat` |
+| `maxStringLength` | `4194304` | The size of any string built with `cat` |
 | `maxDepth` | `0` | How deeply a `reduce` accumulator can nest |
 | `maxRuleDepth` | `500` | How deeply the rule's JSON can be nested, counting objects and lists |
 
