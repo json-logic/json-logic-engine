@@ -43,104 +43,189 @@ This library was built as a more modern, performant, and feature-rich alternativ
 
 ### Security
 
-- Better safeguards when evaluating rules from untrusted sources
-
-### Bundle Size Concerns?
-
-If bundle size is critical for your use case, check out [`json-logic-engine-slim`](https://www.npmjs.com/package/json-logic-engine-slim) (~4kB gzipped) which provides core functionality with a smaller footprint.
+- Better safeguards when evaluating rules from untrusted sources (see [Limits](#limits-for-untrusted-rules))
 
 ---
 
-The engine supports both synchronous & asynchronous operations, and can use function compilation to keep your logic performant at scale.
+## Quick start
 
-Examples:
-
-The premise is the logic engine traverses the document you pass in, and each "object" is interpreted as an instruction for the engine to run.
-
-```js
-logic.run({
-    '+': [1,2,3,4,5]
-}) // 15
+```bash
+npm install json-logic-engine
 ```
 
-If you wanted to start factoring variables, you can pass a data object into it, and reference them using the "var" instruction:
+A rule is JSON. Each object is an instruction: its key is the operator, and its value holds the arguments.
 
 ```js
-logic.run({
-    '+': [11, { var: 'a' }]
-}, {
-    'a': 17
-}) // 28
+import { LogicEngine } from 'json-logic-engine'
+
+const engine = new LogicEngine()
+
+engine.run({ '+': [1, 2, 3, 4, 5] }) // => 15
 ```
 
-The engine will also allow you to reference variables that are several layers deep:
+Use `run` to evaluate a rule directly. If you'll evaluate it many times, `build` compiles it into a function:
 
 ```js
-logic.run({
-    '+': [{ var: 'a.b.c' }, 5]
-}, {
-    a: { b: { c: 7 } }
-}) // 12
+const canCheckout = engine.build({
+  and: [
+    { '>=': [{ val: 'age' }, 18] },
+    { '>': [{ val: ['cart', 'total'] }, 0] }
+  ]
+})
+
+canCheckout({ age: 30, cart: { total: 42 } }) // => true
+canCheckout({ age: 16, cart: { total: 42 } }) // => false
 ```
 
-Let's explore some slightly more complex logic:
+## Examples
+
+### Reading data
+
+`val` reads from the data you pass in. Give it a list of keys to go deeper.
 
 ```js
-logic.run({
-    'reduce': [{ var: 'x' }, { '+': [{ var: 'current' }, { var: 'accumulator' }] }, 0]
-}, {
-    'x': [1,2,3,4,5]
-}) // 15
+const data = { user: { name: 'Ada', roles: ['admin', 'author'] } }
+
+engine.run({ val: ['user', 'name'] }, data) // => "Ada"
+engine.run({ val: ['user', 'roles', 0] }, data) // => "admin"
+engine.run({ in: ['author', { val: ['user', 'roles'] }] }, data) // => true
 ```
 
-In this example, we run the reduce operation on a variable called "x", and we set up instructions to add the "current" value to the "accumulator", which we have set to 0.
+`var`, with dot-separated paths such as `{ "var": "user.name" }`, works too.
 
-Similarly, you can also do `map` operations:
+### Fallbacks and errors
 
 ```js
-logic.run({
-    'map': [[1,2,3,4,5], { '+': [{ var: '' }, 1] }]
-}) // [2,3,4,5,6]
+engine.run({ '??': [{ val: 'nickname' }, { val: 'name' }, 'friend'] }, { name: 'Grace' }) // => "Grace"
+
+engine.run({ try: [{ '/': [{ val: 'total' }, { val: 'count' }] }, 0] }, { total: 10, count: 0 }) // => 0
 ```
 
-If `var` is left as an empty string, it will assume you're referring to the whole variable that is accessible at the current layer it is looking at.
+### Branching
 
-Example of a map accessing variables of the objects in the array:
+`if` takes pairs of conditions and results, followed by a default.
 
 ```js
-logic.run({
-    'map': [{var : 'x'}, { '+': [{ var: 'a' }, 1] }]
-},
-{
-    'x': [{ a: 1 }, { a: 2 }, { a: 3 }, { a: 4 }]
-}) // [2,3,4,5]
+const size = engine.build({
+  if: [
+    { '<': [{ val: 'weight' }, 1] }, 'letter',
+    { '<': [{ val: 'weight' }, 20] }, 'parcel',
+    'freight'
+  ]
+})
+
+size({ weight: 0.2 }) // => "letter"
+size({ weight: 7 }) // => "parcel"
+size({ weight: 80 }) // => "freight"
 ```
 
-You can easily nest different operations in each other, like so:
+### Working with lists
+
+Inside `map`, `filter` and the other iterators, `val` reads from the current item. An empty path is the item itself.
 
 ```js
-logic.run({
-    max: [200, {
-        '*': [12, {var: 'a' }]
-    }]
-}, {
-    a: 16
-}) // 200
+const order = {
+  items: [
+    { name: 'pen', price: 2, qty: 10 },
+    { name: 'desk', price: 150, qty: 1 }
+  ]
+}
+
+engine.run({ map: [{ val: 'items' }, { '*': [{ val: 'price' }, { val: 'qty' }] }] }, order) // => [20, 150]
+engine.run({ filter: [[1, 2, 3, 4], { '>': [{ val: [] }, 2] }] }) // => [3, 4]
+engine.run({ some: [{ val: 'items' }, { '>': [{ val: 'price' }, 100] }] }, order) // => true
 ```
 
-The engine also supports Handlebars-esque style traversal of data when you use the iterative control structures.
-
-For example:
+`reduce` provides `accumulator` and `current`:
 
 ```js
-logic.run({
-    'map': [{var : 'x'}, { '+': [{ var: 'a' }, { var: '../../adder'}] }]
-},
-{
-    'x': [{ a: 1 }, { a: 2 }, { a: 3 }, { a: 4 }],
-    'adder':  7
-}) // [8, 9, 10, 11]
+engine.run({
+  reduce: [
+    { val: 'items' },
+    { '+': [{ val: 'accumulator' }, { val: ['current', 'qty'] }] },
+    0
+  ]
+}, order) // => 11
 ```
+
+### Reaching outer data
+
+Inside an iterator, start the path with `[n]` to climb out `n` levels.
+
+```js
+engine.run({
+  map: [
+    { val: 'prices' },
+    { '*': [{ val: [] }, { val: [[2], 'taxRate'] }] }
+  ]
+}, { prices: [10, 20], taxRate: 1.5 }) // => [15, 30]
+```
+
+### Your own operators
+
+```js
+engine.addMethod('greet', ([name]) => `Hello, ${name}!`, { deterministic: true })
+
+engine.run({ greet: [{ val: 'name' }] }, { name: 'Linus' }) // => "Hello, Linus!"
+```
+
+`deterministic` says that the same arguments always give the same answer, so it can be worked out ahead of time.
+
+### Async operators
+
+```js
+import { AsyncLogicEngine } from 'json-logic-engine'
+
+const asyncEngine = new AsyncLogicEngine()
+const users = { 7: { plan: 'pro' } }
+
+asyncEngine.addMethod('findUser', async ([id]) => users[id], { async: true })
+
+const isPro = await asyncEngine.build({
+  '===': [{ pipe: [{ findUser: [{ val: 'id' }] }, { val: 'plan' }] }, 'pro']
+})
+
+await isPro({ id: 7 }) // => true
+```
+
+---
+
+## Limits for untrusted rules
+
+Letting your users write rules? Every evaluation has a budget of loop steps, so runaway loops stop themselves. The default is generous, and you can set your own.
+
+```js
+const engine = new LogicEngine(undefined, { maxIterations: 100000 })
+```
+
+| Option | Default | What it limits |
+|---|---|---|
+| `maxIterations` | `1000000` | Total loop steps in one evaluation, nested loops included |
+| `maxArrayLength` | `32768` | The size of any list that is looped over or merged |
+| `maxStringLength` | `65536` | The size of any string built with `cat` |
+| `maxDepth` | `0` | How deeply a `reduce` accumulator can nest |
+| `maxRuleDepth` | `500` | How deeply the rule's JSON can be nested, counting objects and lists |
+
+It works with async rules too, and every evaluation gets its own budget. Set any limit to `Infinity` to turn it off.
+
+---
+
+## The slim build
+
+Shipping to the browser? `json-logic-engine/slim` is less than half the size, and never uses `eval`, so it's happy under a strict Content Security Policy.
+
+```js
+import { LogicEngine } from 'json-logic-engine/slim'
+
+const engine = new LogicEngine()
+
+engine.run({ '>': [{ val: 'age' }, 18] }, { age: 21 }) // => true
+```
+
+Same rules, same API, about 5 kB minified and gzipped. It interprets rather than compiles, so reach for the main package when speed matters most.
+
+There is also a separate package, [`json-logic-engine-slim`](https://www.npmjs.com/package/json-logic-engine-slim) (~4kB gzipped), which provides core functionality with a smaller footprint.
+
 ---
 
 ## Migrating from json-logic-js
