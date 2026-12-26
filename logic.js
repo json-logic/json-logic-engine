@@ -9,7 +9,13 @@ import omitUndefined from './utilities/omitUndefined.js'
 import { optimize } from './optimizer.js'
 import { coerceArray } from './utilities/coerceArray.js'
 import { createMethodTable } from './utilities/methodTable.js'
+import { charge, DEFAULT_MAX_ITERATIONS } from './utilities/limits.js'
+import { assertRuleDepth } from './utilities/ruleDepth.js'
 import { OriginalImpl } from './constants.js'
+
+// Shared, so that a call with no options allocates nothing.
+const NO_OPTIONS = Object.freeze({})
+const NO_ABOVE = Object.freeze([])
 
 /**
  * An engine capable of running synchronous JSON Logic.
@@ -19,11 +25,11 @@ class LogicEngine {
    * Creates a new instance of the Logic Engine.
   *
    * @param {Object} methods An object that stores key-value pairs between the names of the commands & the functions they execute.
-   * @param {{ disableInline?: Boolean, disableInterpretedOptimization?: Boolean, permissive?: boolean, maxDepth?: number, maxArrayLength?: number, maxStringLength?: number }} options
+   * @param {{ disableInline?: Boolean, disableInterpretedOptimization?: Boolean, permissive?: boolean, maxDepth?: number, maxArrayLength?: number, maxStringLength?: number, maxIterations?: number, maxRuleDepth?: number }} options
    */
   constructor (
     methods = defaultMethods,
-    options = { disableInline: false, disableInterpretedOptimization: false, permissive: false, maxDepth: 0, maxArrayLength: 1 << 15, maxStringLength: 1 << 16 }
+    options = { disableInline: false, disableInterpretedOptimization: false, permissive: false, maxDepth: 0, maxArrayLength: 1 << 15, maxStringLength: 1 << 22, maxIterations: DEFAULT_MAX_ITERATIONS, maxRuleDepth: 500 }
   ) {
     this.disableInline = options.disableInline
     this.disableInterpretedOptimization = options.disableInterpretedOptimization
@@ -33,11 +39,43 @@ class LogicEngine {
     this.optimizedMap = new WeakMap()
     this.missesSinceSeen = 0
 
-    /** @type {{ disableInline?: Boolean, disableInterpretedOptimization?: Boolean, maxDepth?: number, maxArrayLength?: number, maxStringLength?: number }} */
-    this.options = { disableInline: options.disableInline, disableInterpretedOptimization: options.disableInterpretedOptimization, maxDepth: options.maxDepth || 0, maxArrayLength: options.maxArrayLength || (1 << 15), maxStringLength: options.maxStringLength || (1 << 16) }
+    // What is left of `maxIterations` for the evaluation that is running, and whether one is.
+    this.budget = Infinity
+    // How far into a rule `run` is, which is counted when interpreting with optimization off.
+    this.depth = 0
+    this.evaluating = false
+
+    /** @type {{ disableInline?: Boolean, disableInterpretedOptimization?: Boolean, maxDepth?: number, maxArrayLength?: number, maxStringLength?: number, maxIterations?: number, maxRuleDepth?: number }} */
+    this.options = { disableInline: options.disableInline, disableInterpretedOptimization: options.disableInterpretedOptimization, maxDepth: options.maxDepth || 0, maxArrayLength: options.maxArrayLength || (1 << 15), maxStringLength: options.maxStringLength || (1 << 22), maxIterations: typeof options.maxIterations === 'number' ? options.maxIterations : DEFAULT_MAX_ITERATIONS, maxRuleDepth: options.maxRuleDepth || 500 }
     if (!this.isData) {
       if (!options.permissive) this.isData = () => false
       else this.isData = (data, key) => !this.methods[key]
+    }
+  }
+
+  /**
+   * Takes from the budget of the running evaluation, and throws once `maxIterations` is used up.
+   * Operators that loop should call this before they start, with the number of steps they are about to take.
+   * @param {number} cost
+   */
+  charge (cost) {
+    charge(this, cost)
+  }
+
+  /**
+   * Runs a function as one evaluation, with one budget shared by everything that it runs.
+   * @template T
+   * @param {() => T} evaluate
+   * @returns {T}
+   */
+  withBudget (evaluate) {
+    if (this.evaluating) return evaluate()
+    this.evaluating = true
+    this.budget = this.options.maxIterations
+    try {
+      return evaluate()
+    } finally {
+      this.evaluating = false
     }
   }
 
@@ -138,8 +176,12 @@ class LogicEngine {
    * @param {{ above?: any }} options Options for the invocation
    * @returns {*}
    */
-  run (logic, data = {}, options = {}) {
-    const { above = [] } = options
+  run (logic, data = {}, options = NO_OPTIONS) {
+    const { above = NO_ABOVE } = options
+
+    // A rule is checked before its plan is made. With optimization off nothing is remembered about it, and the depth is
+    // counted while it is evaluated instead (below). Rules that operators pass on to be run have been checked already.
+    if (!this.evaluating && !options.above && (!this.disableInterpretedOptimization && !this.optimizedMap.has(logic))) assertRuleDepth(logic, this.options.maxRuleDepth)
 
     // OPTIMIZER BLOCK //
     if (!this.disableInterpretedOptimization && typeof logic === 'object' && logic) {
@@ -149,33 +191,66 @@ class LogicEngine {
       }
 
       if (!this.optimizedMap.has(logic)) {
-        this.optimizedMap.set(logic, optimize(logic, this, above))
+        this.prepare(logic, above)
         this.missesSinceSeen++
-        const grab = this.optimizedMap.get(logic)
-        return typeof grab === 'function' ? grab(data, above) : grab
-      } else {
-        this.missesSinceSeen = 0
-        const grab = this.optimizedMap.get(logic)
-        return typeof grab === 'function' ? grab(data, above) : grab
+      } else this.missesSinceSeen = 0
+
+      const grab = this.optimizedMap.get(logic)
+      // A rule that has reduced to a constant has nothing left to charge for.
+      if (typeof grab !== 'function') return grab
+      if (this.evaluating || this.options.maxIterations === Infinity) return grab(data, above)
+
+      // `withBudget` written out, so that there is no closure to create.
+      this.evaluating = true
+      this.budget = this.options.maxIterations
+      try {
+        return grab(data, above)
+      } finally {
+        this.evaluating = false
       }
     }
     // END OPTIMIZER BLOCK //
 
-    if (Array.isArray(logic)) {
-      const res = new Array(logic.length)
-      for (let i = 0; i < logic.length; i++) res[i] = this.run(logic[i], data, { above })
-      return res
-    }
-
-    if (logic && typeof logic === 'object') {
-      const keys = Object.keys(logic)
-      if (keys.length > 0) {
-        const func = keys[0]
-        return this._parse(logic, data, above, func, keys.length)
+    // Only something that can be evaluated needs a budget.
+    if (!this.evaluating && this.options.maxIterations !== Infinity && logic && typeof logic === 'object') {
+      this.evaluating = true
+      this.budget = this.options.maxIterations
+      try {
+        return this.run(logic, data, options)
+      } finally {
+        this.evaluating = false
       }
     }
 
-    return logic
+    if (!logic || typeof logic !== 'object') return logic
+
+    if (++this.depth > this.options.maxRuleDepth) {
+      // Only this level is taken back off here; the levels above do their own, as the error passes through them.
+      this.depth--
+      // eslint-disable-next-line no-throw-literal
+      throw { type: 'Exceeded Allowed Rule Depth' }
+    }
+    try {
+      if (Array.isArray(logic)) {
+        const res = new Array(logic.length)
+        for (let i = 0; i < logic.length; i++) res[i] = this.run(logic[i], data, { above })
+        return res
+      }
+
+      const keys = Object.keys(logic)
+      if (keys.length > 0) return this._parse(logic, data, above, keys[0], keys.length)
+      return logic
+    } finally {
+      this.depth--
+    }
+  }
+
+  // Kept out of `run`: a closure there would cost something on every call.
+  prepare (logic, above) {
+    // Parts of a rule that are worked out ahead of time are charged too.
+    const plan = () => this.optimizedMap.set(logic, optimize(logic, this, above))
+    if (this.options.maxIterations === Infinity) plan()
+    else this.withBudget(plan)
   }
 
   /**
@@ -186,7 +261,16 @@ class LogicEngine {
    */
   build (logic, options = {}) {
     const { above = [], top = true } = options
-    const constructedFunction = build(logic, { engine: this, above })
+    assertRuleDepth(logic, this.options.maxRuleDepth)
+    if (this.options.maxIterations === Infinity) {
+      const constructedFunction = build(logic, { engine: this, above })
+      if (top === false && constructedFunction.deterministic) return constructedFunction()
+      return constructedFunction
+    }
+
+    // Parts of the rule that are worked out while building share a budget as well. The function that comes back sets up
+    // its own budget when it is called.
+    const constructedFunction = this.withBudget(() => build(logic, { engine: this, above, budget: true }))
     if (top === false && constructedFunction.deterministic) return constructedFunction()
     return constructedFunction
   }

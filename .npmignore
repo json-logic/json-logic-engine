@@ -13,3 +13,4 @@ perf*.js
 experiments/
 suites/
 .DS_Store
+scripts/

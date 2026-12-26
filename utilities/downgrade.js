@@ -10,6 +10,15 @@ export function precoerceNumber (item) {
 }
 
 /**
+ * The slow path for an arithmetic operand that was read from the data and is not a number. Something that cannot be
+ * converted becomes NaN, which carries through the arithmetic to the check around the whole expression.
+ * @param {any} item
+ */
+export function toNumber (item) {
+  return +precoerceNumber(item)
+}
+
+/**
  * Used to assert in compiled templates that a value is an array of at least a certain size.
  * @param {*} arr
  * @param {number} size

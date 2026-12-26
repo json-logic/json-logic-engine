@@ -8,6 +8,7 @@ import { build, buildString, processBuiltString, temporary } from './compiler.js
 import chainingSupported from './utilities/chainingSupported.js'
 import legacyMethods from './legacy.js'
 import { precoerceNumber, assertAllowedDepth } from './utilities/downgrade.js'
+import { assertString, mergeArrays, startLoop } from './utilities/limits.js'
 import { readable, read, allStaticSafeKeys } from './utilities/safeKey.js'
 
 const INVALID_ARGUMENTS = { type: 'Invalid Arguments' }
@@ -593,7 +594,7 @@ const defaultMethods = {
       if (!Array.isArray(input)) throw INVALID_ARGUMENTS
       let [selector, mapper] = input
 
-      selector = runOptimizedOrFallback(selector, engine, context, above) || []
+      selector = startLoop(runOptimizedOrFallback(selector, engine, context, above) || [], engine.options.maxArrayLength, engine)
 
       for (let i = 0; i < selector.length; i++) {
         if (engine.truthy(runOptimizedOrFallback(mapper, engine, selector[i], [selector, context, above]))) return true
@@ -605,7 +606,7 @@ const defaultMethods = {
     [Sync]: oldAll[Sync],
     method: (args, context, above, engine) => {
       if (!Array.isArray(args)) throw INVALID_ARGUMENTS
-      const selector = runOptimizedOrFallback(args[0], engine, context, above) || []
+      const selector = startLoop(runOptimizedOrFallback(args[0], engine, context, above) || [], engine.options.maxArrayLength, engine)
       if (Array.isArray(selector) && selector.length === 0) return false
 
       const mapper = args[1]
@@ -641,17 +642,14 @@ const defaultMethods = {
       return result ? buildState.compile`!(${result})` : false
     }
   },
-  merge: (args) => {
-    if (!Array.isArray(args)) return [args]
-    const result = []
-    for (let i = 0; i < args.length; i++) {
-      if (Array.isArray(args[i])) {
-        for (let j = 0; j < args[i].length; j++) {
-          result.push(args[i][j])
-        }
-      } else result.push(args[i])
-    }
-    return result
+  merge: {
+    method: (args, context, above, engine) => Array.isArray(args) ? mergeArrays(args, engine.options.maxArrayLength) : [args],
+    compile: (data, buildState) => {
+      const max = maxLength(buildState, 'maxArrayLength')
+      if (Array.isArray(data)) return buildState.compile`mergeArrays(${data}, ${max})`
+      return buildState.compile`mergeArrays(coerceArray(${data}), ${max})`
+    },
+    [Sync]: true
   },
   filter: createArrayIterativeMethod('filter', true),
   reduce: {
@@ -668,7 +666,7 @@ const defaultMethods = {
       if (!Array.isArray(data)) throw INVALID_ARGUMENTS
       const { async } = buildState
       let [selector, mapper, defaultValue] = data
-      selector = buildString(selector, buildState)
+      selector = loopOver({ [Compiled]: `(${buildString(selector, buildState)} || [])` }, buildState)[Compiled]
       if (typeof defaultValue !== 'undefined') {
         defaultValue = buildString(defaultValue, buildState)
       }
@@ -684,9 +682,9 @@ const defaultMethods = {
 
       // Plain synchronous code that has no use for the scopes above it goes right into the callback, instead of being called through `methods`.
       if (!(async && (mapState.asyncDetected || selector.includes('await'))) && !body.includes(', above')) {
-        const call = `((context) => { ${body.includes('prev') ? 'let prev; ' : ''}return ${body} })({ accumulator: a, current: b })`
-        if (typeof defaultValue !== 'undefined') return `(${selector} || []).reduce((a,b) => ${verifyAccumulator}(${call}), ${verifyAccumulator}(${defaultValue}))`
-        return `(${selector} || []).reduce((a,b) => ${verifyAccumulator}(${call}))`
+        const call = `((context) => { ${declarations(body)}return ${body} })({ accumulator: a, current: b })`
+        if (typeof defaultValue !== 'undefined') return `${selector}.reduce((a,b) => ${verifyAccumulator}(${call}), ${verifyAccumulator}(${defaultValue}))`
+        return `${selector}.reduce((a,b) => ${verifyAccumulator}(${call}))`
       }
 
       mapper = processBuiltString(mapper, body, mapState)
@@ -697,23 +695,23 @@ const defaultMethods = {
         if (!isSync(mapper) || selector.includes('await')) {
           buildState.asyncDetected = true
           if (typeof defaultValue !== 'undefined') {
-            return `await asyncIterators.reduce(${selector} || [], (a,b) => methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray}), ${defaultValue}, ${buildState.engine.options.maxDepth})`
+            return `await asyncIterators.reduce(${selector}, (a,b) => methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray}), ${defaultValue}, ${buildState.engine.options.maxDepth})`
           }
-          return `await asyncIterators.reduce(${selector} || [], (a,b) => methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray}), undefined, ${buildState.engine.options.maxDepth})`
+          return `await asyncIterators.reduce(${selector}, (a,b) => methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray}), undefined, ${buildState.engine.options.maxDepth})`
         }
       }
 
       if (typeof defaultValue !== 'undefined') {
-        return `(${selector} || []).reduce((a,b) => ${verifyAccumulator}(methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray})), ${verifyAccumulator}(${defaultValue}))`
+        return `${selector}.reduce((a,b) => ${verifyAccumulator}(methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray})), ${verifyAccumulator}(${defaultValue}))`
       }
-      return `(${selector} || []).reduce((a,b) => ${verifyAccumulator}(methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray})))`
+      return `${selector}.reduce((a,b) => ${verifyAccumulator}(methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray})))`
     },
     method: (input, context, above, engine) => {
       if (!Array.isArray(input)) throw INVALID_ARGUMENTS
       let [selector, mapper, defaultValue] = input
 
       defaultValue = assertAllowedDepth(runOptimizedOrFallback(defaultValue, engine, context, above), engine.options.maxDepth)
-      selector = runOptimizedOrFallback(selector, engine, context, above) || []
+      selector = startLoop(runOptimizedOrFallback(selector, engine, context, above) || [], engine.options.maxArrayLength, engine)
       let func = (accumulator, current) => assertAllowedDepth(engine.run(mapper, { accumulator, current }, { above: [selector, context, above] }), engine.options.maxDepth)
 
       if (engine.optimizedMap.has(mapper) && typeof engine.optimizedMap.get(mapper) === 'function') {
@@ -731,7 +729,7 @@ const defaultMethods = {
       let [selector, mapper, defaultValue] = input
 
       defaultValue = assertAllowedDepth(await engine.run(defaultValue, context, { above }), engine.options.maxDepth)
-      selector = (await engine.run(selector, context, { above })) || []
+      selector = startLoop((await engine.run(selector, context, { above })) || [], engine.options.maxArrayLength, engine)
       return asyncIterators.reduce(
         selector,
         (accumulator, current) => {
@@ -757,15 +755,16 @@ const defaultMethods = {
   cat: {
     [OriginalImpl]: true,
     [Sync]: true,
-    method: (arr) => {
-      if (typeof arr === 'string') return arr
-      if (!Array.isArray(arr)) return arr.toString()
+    method: (arr, context, above, engine) => {
+      const max = engine.options.maxStringLength
+      if (typeof arr === 'string') return assertString(arr, max)
+      if (!Array.isArray(arr)) return assertString(arr.toString(), max)
       let res = ''
       for (let i = 0; i < arr.length; i++) {
         if (arr[i] === null || arr[i] === undefined) continue
         res += arr[i]
       }
-      return res
+      return assertString(res, max)
     },
     deterministic: true,
     optimizeUnary: true,
@@ -782,7 +781,7 @@ const defaultMethods = {
         if (typeof item !== 'object' || Array.isArray(item)) res = buildState.compile`${res} + ${item}`
         else res = buildState.compile`${res} + ((prev = ${item}) == null ? '' : prev)`
       }
-      return buildState.compile`(${res})`
+      return buildState.compile`assertString(${res}, ${maxLength(buildState, 'maxStringLength')})`
     }
   },
   keys: ([obj]) => typeof obj === 'object' ? Object.keys(obj) : [],
@@ -869,6 +868,35 @@ const defaultMethods = {
       return result
     }
   }
+}
+
+/** A size limit, written into the compiled code as a number. */
+function maxLength (buildState, option) {
+  return { [Compiled]: String(Number(buildState.engine.options[option])) }
+}
+
+/**
+ * Code for the list that a loop goes through. The budget is only charged if there is a limit, so that there is
+ * nothing to pay for otherwise.
+ */
+function loopOver (list, buildState) {
+  const { maxArrayLength, maxIterations } = buildState.engine.options
+  const max = Number(maxArrayLength)
+  if (maxIterations === Infinity) return { [Compiled]: `assertList(${list[Compiled]}, ${max})` }
+  const code = list[Compiled]
+  // Where the code is known to give a real list, the charge is written out, and the function is only called to throw.
+  if (!code.startsWith('(Array.isArray')) return { [Compiled]: `startLoop(${code}, ${max}, engine)` }
+  const name = temporary(buildState)
+  return { [Compiled]: `(((${name} = ${code}).length > ${max} || (engine.budget -= ${name}.length) < 0) ? startLoop(${name}, ${max}, engine) : ${name})` }
+}
+
+/**
+ * The declarations for code that goes into a callback. Variables of its own are much faster than ones that it captures
+ * from the function around it.
+ */
+function declarations (body) {
+  const temporaries = [...new Set(body.match(/\b_t\d+\b/g) || [])]
+  return `${body.includes('prev') ? 'let prev; ' : ''}${temporaries.length ? `let ${temporaries.join(', ')}; ` : ''}`
 }
 
 function createComparator (name, func) {
@@ -964,7 +992,7 @@ function createArrayIterativeMethod (name, useTruthy = false) {
 
       selector = runOptimizedOrFallback(selector, engine, context, above) || []
       if (!Array.isArray(selector)) selector = []
-      return selector[name]((i, index) => {
+      return startLoop(selector, engine.options.maxArrayLength, engine)[name]((i, index) => {
         if (!mapper || typeof mapper !== 'object') return useTruthy ? engine.truthy(mapper) : mapper
         const result = runOptimizedOrFallback(mapper, engine, i, [{ iterator: selector, index }, context, above])
         return useTruthy ? engine.truthy(result) : result
@@ -975,7 +1003,7 @@ function createArrayIterativeMethod (name, useTruthy = false) {
       let [selector, mapper] = input
       selector = (await engine.run(selector, context, { above })) || []
       if (!Array.isArray(selector)) selector = []
-      return asyncIterators[name](selector, async (i, index) => {
+      return asyncIterators[name](startLoop(selector, engine.options.maxArrayLength, engine), async (i, index) => {
         if (!mapper || typeof mapper !== 'object') return useTruthy ? engine.truthy(mapper) : mapper
         const result = await engine.run(mapper, i, {
           above: [{ iterator: selector, index }, context, above]
@@ -1003,11 +1031,11 @@ function createArrayIterativeMethod (name, useTruthy = false) {
       // That saves a call (through `methods`) for every item, and lets the engine see the whole loop at once.
       if (!mapState.asyncDetected && !body.includes(', above')) {
         const test = useTruthy ? truthyFor(mapper, buildState) : { [Compiled]: '' }
-        const declare = { [Compiled]: body.includes('prev') ? 'let prev; ' : '' }
+        const declare = { [Compiled]: declarations(body) }
         // `map` is faster as a loop (for the small arrays that are typical, about twice as fast as the built-in), but the others are not.
         // Like the built-in, the loop leaves out the holes of an array that has them, and keeps them in the result.
-        if (name === 'map') return buildState.compile`((_list) => { const _out = new Array(_list.length); for (let index = 0; index < _list.length; index++) { if (!(index in _list)) continue; const context = _list[index]; ${declare}_out[index] = ${{ [Compiled]: body }} } return _out })(Array.isArray(prev = ${selector}) ? prev : [])`
-        return buildState.compile`(Array.isArray(prev = ${selector}) ? prev : [])[${name}]((context, index) => { ${declare}return ${test}(${{ [Compiled]: body }}) })`
+        if (name === 'map') return buildState.compile`((_list) => { const _out = new Array(_list.length); for (let index = 0; index < _list.length; index++) { if (!(index in _list)) continue; const context = _list[index]; ${declare}_out[index] = ${{ [Compiled]: body }} } return _out })(${loopOver(buildState.compile`(Array.isArray(prev = ${selector}) ? prev : [])`, buildState)})`
+        return buildState.compile`${loopOver(buildState.compile`(Array.isArray(prev = ${selector}) ? prev : [])`, buildState)}[${name}]((context, index) => { ${declare}return ${test}(${{ [Compiled]: body }}) })`
       }
 
       const method = processBuiltString(mapper, body, mapState)
@@ -1017,11 +1045,11 @@ function createArrayIterativeMethod (name, useTruthy = false) {
       if (async) {
         if (!isSync(method)) {
           buildState.asyncDetected = true
-          return buildState.compile`await asyncIterators[${name}](Array.isArray(prev = ${selector}) ? prev : [], async (i, x, z) => ${useTruthyMethod}(${method}(i, x, ${aboveArray})))`
+          return buildState.compile`await asyncIterators[${name}](${loopOver(buildState.compile`(Array.isArray(prev = ${selector}) ? prev : [])`, buildState)}, async (i, x, z) => ${useTruthyMethod}(${method}(i, x, ${aboveArray})))`
         }
       }
 
-      return buildState.compile`(Array.isArray(prev = ${selector}) ? prev : [])[${name}]((i, x, z) => ${useTruthyMethod}(${method}(i, x, ${aboveArray})))`
+      return buildState.compile`${loopOver(buildState.compile`(Array.isArray(prev = ${selector}) ? prev : [])`, buildState)}[${name}]((i, x, z) => ${useTruthyMethod}(${method}(i, x, ${aboveArray})))`
     },
     lazy: true
   }
@@ -1085,9 +1113,90 @@ function numberCoercion (i, buildState) {
   return `(+precoerceNumber(${f}))`
 }
 
+const ARITHMETIC = ['+', '-', '*', '/', '%']
+const LITERAL_TYPES = ['number', 'string', 'boolean']
+const NOT_PLAIN = 0
+// Constants are left to the usual path, which works them out while building.
+const CONSTANT = 1
+const HAS_READ = 2
+
+/** Whether the operand is a `var` or `val` of a path that is written into the rule. */
+function isRead (operand, engine) {
+  if (!operand || typeof operand !== 'object') return false
+  const keys = Object.keys(operand)
+  const name = keys[0]
+  if (keys.length !== 1 || (name !== 'var' && name !== 'val') || !engine.methods[name][OriginalImpl]) return false
+  const path = operand[name]
+  return LITERAL_TYPES.includes(typeof path) || (name === 'val' && Array.isArray(path) && path.every(i => LITERAL_TYPES.includes(typeof i)))
+}
+
+/**
+ * Sorts out whether this is arithmetic on nothing but reads, literals, and more of the same. The only thing that such an
+ * expression can throw is NaN, so it only needs to be checked once, at the end.
+ *
+ * The answers are kept for the build, as it asks about every level of a rule: looking through everything below each
+ * level again would make the time grow with the cube of the depth.
+ * @returns {number} NOT_PLAIN, CONSTANT, or HAS_READ.
+ */
+function classify (operand, buildState) {
+  if (operand === null || LITERAL_TYPES.includes(typeof operand)) return CONSTANT
+  if (typeof operand !== 'object' || Array.isArray(operand)) return NOT_PLAIN
+  if (!buildState.arithmetic) buildState.arithmetic = new WeakMap()
+  let kind = buildState.arithmetic.get(operand)
+  if (kind !== undefined) return kind
+
+  const { engine } = buildState
+  const keys = Object.keys(operand)
+  const name = keys[0]
+  kind = NOT_PLAIN
+  if (isRead(operand, engine)) kind = HAS_READ
+  // An operator that has been replaced has to be called.
+  else if (keys.length === 1 && ARITHMETIC.includes(name) && engine.methods[name] === defaultMethods[name]) {
+    const data = operand[name]
+    if (Array.isArray(data) && data.length > 1) {
+      kind = CONSTANT
+      for (let i = 0; i < data.length && kind !== NOT_PLAIN; i++) {
+        const inner = classify(data[i], buildState)
+        if (inner !== CONSTANT) kind = inner
+      }
+    }
+  }
+
+  buildState.arithmetic.set(operand, kind)
+  return kind
+}
+
+/** The code for plain arithmetic, without the check of the result. */
+function plainArithmetic (name, data, buildState) {
+  return data.map((operand, x) => {
+    let code
+    const read = isRead(operand, buildState.engine)
+    if (!read && classify(operand, buildState) === HAS_READ) {
+      const inner = Object.keys(operand)[0]
+      code = `(${plainArithmetic(inner, operand[inner], buildState)})`
+    } else if (read) {
+      // Numbers, which are the usual case, are used as they are.
+      const value = temporary(buildState)
+      code = `(typeof (${value} = ${buildString(operand, buildState)}) === 'number' ? ${value} : toNumber(${value}))`
+    } else code = numberCoercion(operand, buildState)
+    // As in the usual path, a zero that is written as a divisor is refused while building.
+    if (name === '/' && x && code === '+0') precoerceNumber(NaN)
+    // Dividing by zero gives Infinity rather than NaN, so divisors are still checked here.
+    return name === '/' && x ? `precoerceNumber(${code} || NaN)` : code
+  }).join(` ${name} `)
+}
+
+/** Compiles arithmetic that needs only one check, if it is that kind. */
+function compilePlain (name, data, buildState) {
+  if (classify({ [name]: data }, buildState) !== HAS_READ) return false
+  return `precoerceNumber(${plainArithmetic(name, data, buildState)})`
+}
+
 // @ts-ignore Allow custom attribute
 defaultMethods['+'].compile = function (data, buildState) {
   if (Array.isArray(data)) {
+    const plain = compilePlain('+', data, buildState)
+    if (plain) return plain
     if (data.length === 0) return '(+0)'
     return `precoerceNumber(${data.map(i => numberCoercion(i, buildState)).join(' + ')})`
   }
@@ -1098,6 +1207,8 @@ defaultMethods['+'].compile = function (data, buildState) {
 // @ts-ignore Allow custom attribute
 defaultMethods['%'].compile = function (data, buildState) {
   if (Array.isArray(data)) {
+    const plain = compilePlain('%', data, buildState)
+    if (plain) return plain
     if (data.length < 2) throw INVALID_ARGUMENTS
     return `precoerceNumber(${data.map(i => numberCoercion(i, buildState)).join(' % ')})`
   }
@@ -1127,6 +1238,8 @@ defaultMethods.in.compile = function (data, buildState) {
 // @ts-ignore Allow custom attribute
 defaultMethods['-'].compile = function (data, buildState) {
   if (Array.isArray(data)) {
+    const plain = compilePlain('-', data, buildState)
+    if (plain) return plain
     if (data.length === 0) throw INVALID_ARGUMENTS
     return `${data.length === 1 ? '-' : ''}precoerceNumber(${data.map(i => numberCoercion(i, buildState)).join(' - ')})`
   }
@@ -1136,6 +1249,8 @@ defaultMethods['-'].compile = function (data, buildState) {
 // @ts-ignore Allow custom attribute
 defaultMethods['/'].compile = function (data, buildState) {
   if (Array.isArray(data)) {
+    const plain = compilePlain('/', data, buildState)
+    if (plain) return plain
     if (data.length === 0) throw INVALID_ARGUMENTS
     if (data.length === 1) data = [1, data[0]]
     return `precoerceNumber(${data.map((i, x) => {
@@ -1150,6 +1265,8 @@ defaultMethods['/'].compile = function (data, buildState) {
 // @ts-ignore Allow custom attribute
 defaultMethods['*'].compile = function (data, buildState) {
   if (Array.isArray(data)) {
+    const plain = compilePlain('*', data, buildState)
+    if (plain) return plain
     if (data.length === 0) return '1'
     return `precoerceNumber(${data.map(i => numberCoercion(i, buildState)).join(' * ')})`
   }

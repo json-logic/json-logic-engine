@@ -3,6 +3,7 @@ import { isDeterministic } from './compiler.js'
 import { OriginalImpl } from './constants.js'
 import { coerceArray } from './utilities/coerceArray.js'
 import { precoerceNumber } from './utilities/downgrade.js'
+import { startLoop } from './utilities/limits.js'
 import { splitPathMemoized } from './utilities/splitPath.js'
 import { isUnsafeKey, hasUnsafeKey } from './utilities/safeKey.js'
 
@@ -117,6 +118,27 @@ function pathAccessor (path, engine) {
 }
 
 /**
+ * The shortcut for a `reduce` that only adds up or multiplies its list, held to the same size limit as `reduce` itself.
+ * @param {'+'|'*'} name
+ */
+function fold (name, root, defaultValue, engine, above) {
+  const method = engine.methods[name]
+  const called = method.method ? method.method : method
+  const list = optimize(root, engine, above)
+  const initial = optimize(defaultValue, engine, above)
+  const run = (data, abv) => {
+    const items = startLoop((typeof list === 'function' ? list(data, abv) : list) || [], engine.options.maxArrayLength, engine)
+    // With nothing to combine, `reduce` answers with the initial value, and throws if there is none.
+    if (Array.isArray(items) && !items.length) return typeof defaultValue === 'undefined' ? items.reduce(Boolean) : typeof initial === 'function' ? initial(data, abv) : initial
+    const total = called(method.optimizeUnary ? items : coerceArray(items), data, abv || above, engine)
+    const start = typeof defaultValue === 'undefined' ? (name === '+' ? 0 : 1) : typeof initial === 'function' ? initial(data, abv) : initial
+    return called([total, start], data, abv || above, engine)
+  }
+  // A list that is written into the rule is only folded ahead of time if that cannot throw.
+  return typeof list === 'function' || typeof initial === 'function' || !list || !list.length || engine.options.maxIterations !== Infinity ? run : run()
+}
+
+/**
  * Macro-type replacements to lift inefficient logic into more efficient forms.
  */
 function checkIdioms (logic, engine, above) {
@@ -190,20 +212,31 @@ function checkIdioms (logic, engine, above) {
   }
 
   if (logic.reduce && Array.isArray(logic.reduce)) {
-    let [root, mapper, defaultValue] = logic.reduce
-    if (mapper['+'] && mapper['+'].length === 2 && (mapper['+'][0] || 0).var && (mapper['+'][1] || 0).var) {
-      const accumulatorFound = mapper['+'][0].var === 'accumulator' || mapper['+'][1].var === 'accumulator'
-      const currentFound = mapper['+'][0].var === 'current' || mapper['+'][1].var === 'current'
-      defaultValue = defaultValue || 0
-      if (accumulatorFound && currentFound) return optimize({ '+': [{ '+': root }, defaultValue] }, engine, above)
-    }
-    if (mapper['*'] && mapper['*'].length === 2 && (mapper['*'][0] || 0).var && (mapper['*'][1] || 0).var) {
-      const accumulatorFound = mapper['*'][0].var === 'accumulator' || mapper['*'][1].var === 'accumulator'
-      const currentFound = mapper['*'][0].var === 'current' || mapper['*'][1].var === 'current'
-      defaultValue = typeof defaultValue === 'undefined' ? 1 : defaultValue
-      if (accumulatorFound && currentFound) return optimize({ '*': [{ '*': root }, defaultValue] }, engine, above)
-    }
+    const [root, mapper, defaultValue] = logic.reduce
+    if (isFold(mapper, '+', engine)) return fold('+', root, defaultValue, engine, above)
+    if (isFold(mapper, '*', engine)) return fold('*', root, defaultValue, engine, above)
   }
+}
+
+/**
+ * The key that a `var` or `val` reads, when it is written out as a single name.
+ */
+function readKey (operand, engine) {
+  if (!operand) return
+  if (operand.var) return operand.var
+  if (!operand.val || !engine.methods.val[OriginalImpl]) return
+  return Array.isArray(operand.val) && operand.val.length === 1 ? operand.val[0] : operand.val
+}
+
+/**
+ * Whether a `reduce` mapper does nothing but combine `accumulator` and `current` with the operator.
+ */
+function isFold (mapper, name, engine) {
+  const operands = mapper && mapper[name]
+  if (!operands || operands.length !== 2) return false
+  const first = readKey(operands[0], engine)
+  const second = readKey(operands[1], engine)
+  return (first === 'accumulator' && second === 'current') || (first === 'current' && second === 'accumulator')
 }
 
 /**

@@ -11,7 +11,8 @@ import {
 import asyncIterators from './async_iterators.js'
 import { coerceArray } from './utilities/coerceArray.js'
 import { countArguments } from './utilities/countArguments.js'
-import { precoerceNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth } from './utilities/downgrade.js'
+import { precoerceNumber, toNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth } from './utilities/downgrade.js'
+import { assertList, assertString, mergeArrays, startLoop } from './utilities/limits.js'
 
 /**
  * Provides a simple way to compile logic into a function that can be run.
@@ -50,6 +51,7 @@ function compileTemplate (strings, ...items) {
  * @property {*} [values]
  * @property {Boolean} [avoidInlineAsync]
  * @property {string} [extraArguments]
+ * @property {boolean} [budget] Whether the function should set up the budget for `maxIterations`.
  * @property {number} [temporaries] How many temporaries (see `temporary`) the function being built has asked for so far.
  * @property {(strings: string[], ...items: any[]) => { compiled: string }} [compile] A function that can be used to compile a template.
  */
@@ -111,7 +113,7 @@ export function isDeterministic (method, engine, buildState) {
  * @param {*} method
  * @param {*} engine
  */
-function isDeepSync (method, engine) {
+export function isDeepSync (method, engine) {
   if (!engine.async) return true
 
   if (Array.isArray(method)) return method.every(i => isDeepSync(i, engine))
@@ -120,6 +122,8 @@ function isDeepSync (method, engine) {
     const keys = Object.keys(method)
     if (keys.length === 0) return true
     const func = keys[0]
+    // An unknown operator is reported by whatever evaluates the rule next.
+    if (engine.isData(method, func) || !engine.methods[func]) return true
 
     const lower = method[func]
     if (!isSync(engine.methods[func])) return false
@@ -167,6 +171,14 @@ function placeholder (index) {
 function unhandledSafe (promise) {
   promise.catch(() => {})
   return promise
+}
+
+/**
+ * What runs an asynchronous part of a rule ahead of time. With a limit it needs a budget of its own, as it carries on
+ * after the build that started it has moved on.
+ */
+function evaluator (engine) {
+  return engine.options.maxIterations === Infinity ? engine : engine.createRuntime()
 }
 
 /**
@@ -227,11 +239,11 @@ function buildString (method, buildState = {}) {
       if (isDeepSync(method, engine)) {
         return pushValue((engine.fallback || engine).run(method), true)
       } else if (!buildState.avoidInlineAsync) {
-        processing.push(unhandledSafe(engine.run(method).then((i) => pushValue(i))))
+        processing.push(unhandledSafe(evaluator(engine).run(method).then((i) => pushValue(i))))
         return placeholder(processing.length - 1)
       } else {
         buildState.asyncDetected = true
-        return `(await ${pushValue(unhandledSafe(engine.run(method)))})`
+        return `(await ${pushValue(unhandledSafe(evaluator(engine).run(method)))})`
       }
     }
 
@@ -301,8 +313,9 @@ function build (method, buildState = {}) {
       buildState
     )
   )
+  const budget = takeBudgetRequest(buildState)
   const str = buildString(method, buildState)
-  return processBuiltString(method, str, buildState)
+  return processBuiltString(method, str, buildState, budget)
 }
 
 /**
@@ -328,13 +341,24 @@ async function buildAsync (method, buildState = {}) {
       buildState
     )
   )
+  const budget = takeBudgetRequest(buildState)
   const str = buildString(method, buildState)
   buildState.processing = await Promise.all(buildState.processing || [])
-  return processBuiltString(method, str, buildState)
+  return processBuiltString(method, str, buildState, budget)
+}
+
+/**
+ * Whether the function being built has to give its evaluation a budget, which only the outermost function does.
+ * @param {BuildState} buildState
+ */
+function takeBudgetRequest (buildState) {
+  const { budget, engine } = buildState
+  buildState.budget = false
+  return Boolean(budget) && engine.options.maxIterations !== Infinity
 }
 
 // The names that the generated code may refer to; see processBuiltString.
-const SCOPE_NAMES = ['values', 'methods', 'notTraversed', 'asyncIterators', 'engine', 'above', 'coerceArray', 'precoerceNumber', 'assertSize', 'compareCheck', 'checkOperands', 'chainLink', 'assertAllowedDepth']
+const SCOPE_NAMES = ['values', 'methods', 'notTraversed', 'asyncIterators', 'engine', 'above', 'coerceArray', 'precoerceNumber', 'toNumber', 'assertSize', 'compareCheck', 'checkOperands', 'chainLink', 'assertAllowedDepth', 'assertList', 'assertString', 'mergeArrays', 'startLoop']
 const LITERAL = /^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|"(?:[^"\\]|\\.)*")$/
 const VALUE_REFERENCE = /^values\[(\d+)\]$/
 
@@ -358,7 +382,7 @@ function asConstant (str, values) {
  * @param {BuildState} buildState
  * @returns
  */
-function processBuiltString (method, str, buildState) {
+function processBuiltString (method, str, buildState, budget = false) {
   const {
     engine,
     methods,
@@ -381,16 +405,33 @@ function processBuiltString (method, str, buildState) {
 
   // Only the helpers that the code refers to are declared (a name that merely appears inside a string is harmless);
   // compiling the source dominates the cost of building, and the full list was about half of the text of a small rule.
-  const scope = { values, methods, notTraversed, asyncIterators, engine, above, coerceArray, precoerceNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth }
-  const used = SCOPE_NAMES.filter((name) => str.includes(name))
+  const scope = { values, methods, notTraversed, asyncIterators, engine, above, coerceArray, precoerceNumber, toNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth, assertList, assertString, mergeArrays, startLoop }
+  // Code that neither loops nor calls an operator cannot charge, so it needs no budget. (A rule whose own strings contain
+  // these names is only treated as if it might.) Code that has to wait is given a runtime of its own instead.
+  const budgeted = budget && !buildState.asyncDetected && /startLoop|methods|notTraversed/.test(str)
+  const used = SCOPE_NAMES.filter((name) => str.includes(name) || (budgeted && name === 'engine'))
   // Temporaries that the compilers asked for by name (see the comparison operators) are declared next to `prev`.
   const temporaries = [...new Set(str.match(/\b_t\d+\b/g) || [])]
-  const final = `(${used.join(', ')}) => ${buildState.asyncDetected ? 'async' : ''} (context ${buildState.extraArguments ? ',' + buildState.extraArguments : ''}) => { ${str.includes('prev') ? 'let prev;' : ''} ${temporaries.length ? 'let ' + temporaries.join(', ') + ';' : ''} const result = ${str}; return result }`
+  let body = `${str.includes('prev') ? 'let prev;' : ''} ${temporaries.length ? 'let ' + temporaries.join(', ') + ';' : ''} const result = ${str}; return result`
+  // Setting up the budget is written into each function rather than wrapped around it: a wrapper that every rule shares
+  // keeps the JavaScript engine from inlining any of them.
+  if (budgeted) body = `const outermost = !engine.evaluating; if (outermost) { engine.evaluating = true; engine.budget = engine.options.maxIterations } try { ${body} } finally { if (outermost) { engine.evaluating = false;${engine.async ? ' engine.budget = 0' : ''} } }`
+  const final = `(${used.join(', ')}) => ${buildState.asyncDetected ? 'async' : ''} (context ${buildState.extraArguments ? ',' + buildState.extraArguments : ''}) => { ${body} }`
   // console.log(str)
   // console.log(final)
   // eslint-disable-next-line no-eval
+  const factory = (typeof globalThis !== 'undefined' ? globalThis : global).eval(final)
+  const compiled = factory(...used.map((name) => scope[name]))
+
+  // With a limit on an asynchronous engine, every evaluation has a runtime of its own (see `createRuntime`). The source
+  // is compiled once; this makes a copy of the function that refers to that runtime, which only creates a closure.
+  if (engine.async && engine.options.maxIterations !== Infinity) {
+    compiled.methodList = methods
+    compiled.forRuntime = (runtime, boundMethods) => factory(...used.map((name) => name === 'engine' ? runtime : name === 'methods' ? boundMethods : scope[name]))
+  }
+
   return Object.assign(
-    (typeof globalThis !== 'undefined' ? globalThis : global).eval(final)(...used.map((name) => scope[name])), {
+    compiled, {
       [Sync]: !buildState.asyncDetected,
       deterministic: !str.includes('('),
       aboveDetected: typeof str === 'string' && str.includes(', above')
