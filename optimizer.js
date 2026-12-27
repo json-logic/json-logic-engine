@@ -2,7 +2,7 @@
 import { isDeterministic } from './compiler.js'
 import { OriginalImpl } from './constants.js'
 import { coerceArray } from './utilities/coerceArray.js'
-import { precoerceNumber } from './utilities/downgrade.js'
+import { precoerceNumber, chargeText } from './utilities/downgrade.js'
 import { startLoop } from './utilities/limits.js'
 import { splitPathMemoized } from './utilities/splitPath.js'
 import { isUnsafeKey, hasUnsafeKey } from './utilities/safeKey.js'
@@ -169,10 +169,17 @@ function checkIdioms (logic, engine, above) {
     if (logic[comparison] && Array.isArray(logic[comparison]) && engine.methods[comparison][OriginalImpl]) {
       const _comparisonFunc = comparisons[comparison]
 
+      // Long strings are charged for and checked, as they are by the operator's method.
       const comparisonFunc = comparison.length === 3
-        ? _comparisonFunc
+        ? function comparisonFunc (a, b) {
+          chargeText(a, b, engine)
+          return _comparisonFunc(a, b)
+        }
         : function comparisonFunc (a, b) {
-          if ((typeof a === 'string' || a === null) && (typeof b === 'string' || b === null)) return _comparisonFunc(a, b)
+          if ((typeof a === 'string' || a === null) && (typeof b === 'string' || b === null)) {
+            chargeText(a, b, engine)
+            return _comparisonFunc(a, b)
+          }
           if (Number.isNaN(+precoerceNumber(a))) throw NaN
           if (Number.isNaN(+precoerceNumber(b)) && a !== null) throw NaN
           return _comparisonFunc(+a, +b)

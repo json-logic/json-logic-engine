@@ -1,3 +1,5 @@
+import { assertString } from './limits.js'
+
 /**
  * What `try` tells the next branch about an error. A thrown value is never written out as text: a small list can share
  * other lists many times over, and take practically forever to write.
@@ -233,8 +235,12 @@ export function chargeList (list, engine) {
  * @param {any} engine
  */
 export function containsWithin (container, item, engine) {
-  if (Array.isArray(container) && container.length > 64) engine.charge(container.length >>> 6)
-  else if (typeof container === 'string') {
+  if (Array.isArray(container)) {
+    if (container.length > 64) engine.charge(container.length >>> 6)
+    // A long string can be compared with every item.
+    if (typeof item === 'string' && item.length > 1024) for (let i = 0; i < container.length; i++) chargeText(item, container[i], engine)
+  }
+  if (typeof container === 'string') {
     // At worst a search looks at the whole of what is sought for every character of the text.
     const sought = typeof item === 'string' ? Math.min(item.length, container.length) : 1
     const cost = (container.length >>> 9) + Math.floor(container.length * sought / 8192)
@@ -257,6 +263,35 @@ export function addAll (list, engine) {
 }
 
 /**
+ * Comparing two strings can take as long as the shorter one is, and a loop can compare the same pair many times over.
+ * `maxStringLength` applies here to strings from the data too, which are not checked anywhere else.
+ * @param {any} a
+ * @param {any} b
+ * @param {any} engine
+ */
+export function chargeText (a, b, engine) {
+  if (typeof a === 'string' && a.length > 1024 && typeof b === 'string' && b.length > 1024) {
+    const length = Math.min(a.length, b.length)
+    assertString(length === a.length ? a : b, engine.options.maxStringLength)
+    // Only a rule with a loop has a budget, and without a loop a comparison cannot be repeated beyond what is written.
+    // (The engine inside an asynchronous one shares the budget of its `parent`.)
+    if (engine.evaluating || (engine.parent && engine.parent.evaluating)) engine.charge(length >>> 9)
+  }
+}
+
+/** `===` in compiled code, when there is a budget to charge. */
+export function strictEqual (a, b, engine) {
+  chargeText(a, b, engine)
+  return a === b
+}
+
+/** `!==` in compiled code, when there is a budget to charge. */
+export function strictNotEqual (a, b, engine) {
+  chargeText(a, b, engine)
+  return a !== b
+}
+
+/**
  * The `in` operator. Text is only searched for text: a list would have to be written out first.
  * @param {any} container
  * @param {any} item
@@ -274,12 +309,15 @@ export function contains (container, item) {
  * @param {*} item
  * @returns {*} The right operand, adjusted where the operators' null handling requires it.
  */
-export function checkOperands (prev, item) {
+export function checkOperands (prev, item, engine) {
   // Two real numbers need neither a check nor an adjustment.
   // eslint-disable-next-line no-self-compare
   if (typeof item === 'number' && typeof prev === 'number' && item === item && prev === prev) return item
   // Two strings are compared as they are.
-  if (typeof item === 'string' && typeof prev === 'string') return item
+  if (typeof item === 'string' && typeof prev === 'string') {
+    chargeText(prev, item, engine)
+    return item
+  }
   return compareCheck(item, prev, false)
 }
 
@@ -313,11 +351,14 @@ function applyOperator (operator, a, b) {
  * @param {boolean} first
  * @returns {boolean}
  */
-export function chainLink (operator, prev, current, first) {
+export function chainLink (operator, prev, current, first, engine) {
   // Two real numbers need no checks.
   // eslint-disable-next-line no-self-compare
   if (typeof prev === 'number' && typeof current === 'number' && prev === prev && current === current) return applyOperator(operator, prev, current)
-  if ((typeof current === 'string' || current === null) && (typeof prev === 'string' || prev === null)) if (!applyOperator(operator, prev, current)) return false
+  if ((typeof current === 'string' || current === null) && (typeof prev === 'string' || prev === null)) {
+    chargeText(prev, current, engine)
+    if (!applyOperator(operator, prev, current)) return false
+  }
   if (Number.isNaN(+precoerceNumber(current)) && prev !== null) throw NaN
   if (first && Number.isNaN(+precoerceNumber(prev))) throw NaN
   return applyOperator(operator, +prev, +current)

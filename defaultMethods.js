@@ -7,7 +7,7 @@ import declareSync from './utilities/declareSync.js'
 import { build, buildString, processBuiltString, temporary } from './compiler.js'
 import chainingSupported from './utilities/chainingSupported.js'
 import legacyMethods from './legacy.js'
-import { precoerceNumber, assertAllowedDepth, assertKey, assertNotList, contains, containsWithin, assertResult, chargeObject, shortText, errorType } from './utilities/downgrade.js'
+import { precoerceNumber, assertAllowedDepth, assertKey, assertNotList, contains, containsWithin, assertResult, chargeObject, shortText, errorType, chargeText } from './utilities/downgrade.js'
 import { assertString, chargeString, mergeArrays, startLoop, joinList } from './utilities/limits.js'
 import { readable, read, allStaticSafeKeys } from './utilities/safeKey.js'
 
@@ -964,6 +964,11 @@ function countKeys (object, engine) {
   return count
 }
 
+/** Whether comparing strings needs to go through a check, for the budget or for `maxStringLength`. */
+function comparisonsAreLimited ({ options }) {
+  return options.maxIterations !== Infinity || options.maxStringLength !== Infinity
+}
+
 function createComparator (name, func) {
   const opStr = { [Compiled]: name }
   const strict = name.length === 3
@@ -974,7 +979,10 @@ function createComparator (name, func) {
       if (args.length === 2) {
         const a = runOptimizedOrFallback(args[0], engine, context, above)
         const b = runOptimizedOrFallback(args[1], engine, context, above)
-        if (strict || ((typeof a === 'string' || a === null) && (typeof b === 'string' || b === null))) return func(a, b)
+        if (strict || ((typeof a === 'string' || a === null) && (typeof b === 'string' || b === null))) {
+          chargeText(a, b, engine)
+          return func(a, b)
+        }
         if (Number.isNaN(+precoerceNumber(a))) throw NaN
         if (Number.isNaN(+precoerceNumber(b)) && a !== null) throw NaN
         return func(+a, +b)
@@ -982,7 +990,10 @@ function createComparator (name, func) {
       let prev = runOptimizedOrFallback(args[0], engine, context, above)
       for (let i = 1; i < args.length; i++) {
         const current = runOptimizedOrFallback(args[i], engine, context, above)
-        if (strict || ((typeof current === 'string' || current === null) && (typeof prev === 'string' || prev === null))) if (!func(prev, current)) return false
+        if (strict || ((typeof current === 'string' || current === null) && (typeof prev === 'string' || prev === null))) {
+          chargeText(prev, current, engine)
+          if (!func(prev, current)) return false
+        }
         if (Number.isNaN(+precoerceNumber(current)) && prev !== null) throw NaN
         if (i === 1 && Number.isNaN(+precoerceNumber(prev))) throw NaN
         if (!func(+prev, +current)) return false
@@ -995,7 +1006,10 @@ function createComparator (name, func) {
       if (args.length === 2) {
         const a = await runOptimizedOrFallback(args[0], engine, context, above)
         const b = await runOptimizedOrFallback(args[1], engine, context, above)
-        if (strict || ((typeof a === 'string' || a === null) && (typeof b === 'string' || b === null))) return func(a, b)
+        if (strict || ((typeof a === 'string' || a === null) && (typeof b === 'string' || b === null))) {
+          chargeText(a, b, engine)
+          return func(a, b)
+        }
         if (Number.isNaN(+precoerceNumber(a))) throw NaN
         if (Number.isNaN(+precoerceNumber(b)) && a !== null) throw NaN
         return func(+a, +b)
@@ -1003,7 +1017,10 @@ function createComparator (name, func) {
       let prev = await runOptimizedOrFallback(args[0], engine, context, above)
       for (let i = 1; i < args.length; i++) {
         const current = await runOptimizedOrFallback(args[i], engine, context, above)
-        if (strict || ((typeof current === 'string' || current === null) && (typeof prev === 'string' || prev === null))) if (!func(prev, current)) return false
+        if (strict || ((typeof current === 'string' || current === null) && (typeof prev === 'string' || prev === null))) {
+          chargeText(prev, current, engine)
+          if (!func(prev, current)) return false
+        }
         if (Number.isNaN(+precoerceNumber(current)) && prev !== null) throw NaN
         if (i === 1 && Number.isNaN(+precoerceNumber(prev))) throw NaN
         if (!func(+prev, +current)) return false
@@ -1016,6 +1033,13 @@ function createComparator (name, func) {
       if (data.length < 2) return false
       // The strict operators compare the values as they are; there is nothing to check.
       if (strict) {
+        // With a budget, long strings are charged for, which takes a call. (`===` or `!==`.)
+        if (comparisonsAreLimited(buildState.engine)) {
+          const call = { [Compiled]: name === '===' ? 'strictEqual' : 'strictNotEqual' }
+          let res = buildState.compile`${call}((prev = ${data[0]}), (prev = ${data[1]}), engine)`
+          for (let i = 2; i < data.length; i++) res = buildState.compile`(${res} && ${call}(prev, (prev = ${data[i]}), engine))`
+          return res
+        }
         // Each operand is parenthesized: some compile to a bare ternary, which `===` would otherwise bind to only partly.
         if (data.length === 2) return buildState.compile`((${data[0]}) ${opStr} (${data[1]}))`
         let res = buildState.compile`((prev = ${data[0]}) ${opStr} (prev = ${data[1]}))`
@@ -1023,12 +1047,12 @@ function createComparator (name, func) {
         return res
       }
       // The left operand is passed first, so that it is read before the right operand's code can reassign `prev`.
-      if (data.length === 2) return buildState.compile`((prev = ${data[0]}) ${opStr} checkOperands(prev, ${data[1]}))`
+      if (data.length === 2) return buildState.compile`((prev = ${data[0]}) ${opStr} checkOperands(prev, ${data[1]}, engine))`
       // A chain such as `a < b < c`. Every operand gets a temporary of its own, so that no operand's code can overwrite another's.
       const operator = chainOperators.indexOf(name)
       const names = data.map(() => ({ [Compiled]: temporary(buildState) }))
-      let res = buildState.compile`(${names[0]} = ${data[0]}, ${names[1]} = ${data[1]}, chainLink(${{ [Compiled]: String(operator) }}, ${names[0]}, ${names[1]}, true)`
-      for (let i = 2; i < data.length; i++) res = buildState.compile`${res} && (${names[i]} = ${data[i]}, chainLink(${{ [Compiled]: String(operator) }}, ${names[i - 1]}, ${names[i]}, false))`
+      let res = buildState.compile`(${names[0]} = ${data[0]}, ${names[1]} = ${data[1]}, chainLink(${{ [Compiled]: String(operator) }}, ${names[0]}, ${names[1]}, true, engine)`
+      for (let i = 2; i < data.length; i++) res = buildState.compile`${res} && (${names[i]} = ${data[i]}, chainLink(${{ [Compiled]: String(operator) }}, ${names[i - 1]}, ${names[i]}, false, engine))`
       return buildState.compile`${res})`
     },
     [OriginalImpl]: true,
@@ -1349,7 +1373,7 @@ defaultMethods.in.compile = function (data, buildState) {
     return buildState.compile`${{ [Compiled]: `values[${buildState.values.length - 1}].has` }}(${data[0]})`
   }
   // A list or text that is written into the rule costs nothing: its size is the rule's.
-  if (buildState.engine.options.maxIterations !== Infinity && data[1] && typeof data[1] === 'object') return buildState.compile`containsWithin(${data[1]}, ${data[0]}, engine)`
+  if (comparisonsAreLimited(buildState.engine) && data[1] && typeof data[1] === 'object') return buildState.compile`containsWithin(${data[1]}, ${data[0]}, engine)`
   return buildState.compile`contains(${data[1]}, ${data[0]})`
 }
 

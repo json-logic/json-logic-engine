@@ -917,3 +917,64 @@ describe('a long list of keys written into a rule is charged for each time', () 
     }
   }
 })
+
+describe('long strings cost budget each time that they are compared', () => {
+  const tooMany = { type: 'Exceeded Allowed Iterations' }
+  // Separate strings that differ only at the end: as much work to compare as there can be.
+  const text = (end) => Buffer.from('x'.repeat(100000) + end).toString()
+  const data = { many: Array.from({ length: 2000 }, (_, i) => i), a: text('a'), b: text('b'), list: [text('b'), text('c')], one: 'x' }
+  const a = { val: [[2], 'a'] }
+  const b = { val: [[2], 'b'] }
+  const list = { val: [[2], 'list'] }
+  const rules = {}
+  for (const operator of ['===', '!==', '==', '!=', '<', '<=', '>', '>=']) {
+    rules[operator] = { [operator]: [a, b] }
+    // In the longer form the first pair has to hold for the second to be looked at.
+    rules[`${operator} in a chain`] = { [operator]: [a, ['!==', '!=', '<', '<='].includes(operator) ? b : a, a] }
+  }
+  rules.in = { in: [a, list] }
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        for (const [label, rule] of Object.entries(rules)) {
+          // The non-strict chains go on to read the strings as numbers, which they are too long to be. That is caught, so
+          // that every item compares them; a spent budget then stops the loop which follows.
+          const repeated = label.includes('chain') ? { merge: [{ map: [{ val: 'many' }, { try: [rule, false] }] }, { map: [{ val: 'many' }, 1] }] } : { map: [{ val: 'many' }, rule] }
+          await assert.rejects(evaluate(create({ maxIterations: 100000 }), repeated, data), tooMany, label)
+        }
+      })
+
+      test(`${name} ${mode}: a comparison outside any loop can be repeated without using anything up`, async () => {
+        const engine = create({ maxIterations: 1000 })
+        for (const rule of [{ '===': [{ val: 'a' }, { val: 'b' }] }, { '<': [{ val: 'a' }, { val: 'b' }] }]) {
+          for (let i = 0; i < 20; i++) await evaluate(engine, rule, data)
+        }
+      })
+
+      test(`${name} ${mode}: strings from the data are held to maxStringLength when compared`, async () => {
+        const engine = () => create({ maxStringLength: 50000 })
+        for (const [label, rule] of Object.entries(rules)) await assert.rejects(evaluate(engine(), { map: [{ val: 'many' }, rule] }, data), { type: 'Exceeded Allowed Length' }, label)
+        // Only the work is limited: against something short, there is none to speak of.
+        assert.strictEqual(await evaluate(engine(), { '===': [{ val: 'a' }, ''] }, data), false)
+        assert.strictEqual(await evaluate(engine(), { '!=': [{ val: 'a' }, null] }, data), true)
+      })
+
+      test(`${name} ${mode}: answers are unchanged, and ordinary strings are free`, async () => {
+        const engine = () => create({ maxIterations: 1000 })
+        for (const [rule, expected] of [
+          [{ '===': [{ val: 'a' }, { val: 'a' }] }, true],
+          [{ '===': [{ val: 'a' }, { val: 'b' }] }, false],
+          [{ '!==': [{ val: 'a' }, { val: 'b' }] }, true],
+          [{ '===': [1, 1, 1] }, true],
+          [{ '===': [1, 1, 2] }, false],
+          [{ '!==': [1, 2, 3] }, true],
+          [{ '<': [{ val: 'a' }, { val: 'b' }] }, true],
+          [{ in: [{ val: 'b' }, { val: 'list' }] }, true]
+        ]) assert.strictEqual(await evaluate(engine(), rule, data), expected, JSON.stringify(rule))
+        // One comparison each, over 2,000 items, costs no more than the loop.
+        await evaluate(create({ maxIterations: 2000 }), { map: [{ val: 'many' }, { '===': [{ val: [[2], 'one'] }, { val: [[2], 'one'] }] }] }, data)
+      })
+    }
+  }
+})
