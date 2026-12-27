@@ -773,3 +773,22 @@ describe('objects written into a rule have at most 1,000 keys', () => {
     }
   }
 })
+
+describe('brackets around a single operator', () => {
+  const data = { list: [0, 1], zero: [0] }
+  const cases = [
+    [{ '!!': [{ var: 'list' }] }, true],
+    [{ '!': [{ var: 'list' }] }, false],
+    [{ '!': [{ merge: [{ var: 'zero' }] }] }, false],
+    [{ '!!': [{ filter: [{ var: 'zero' }, true] }] }, true],
+    [{ cat: [{ var: 'list' }] }, '0,1']
+  ]
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}: an array result is one argument, not the list of arguments`, async () => {
+        for (const [rule, expected] of cases) assert.strictEqual(await evaluate(create(), rule, data), expected, JSON.stringify(rule))
+      })
+    }
+  }
+})
