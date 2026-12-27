@@ -200,9 +200,9 @@ const engine = new LogicEngine(undefined, { maxIterations: 100000 })
 
 | Option | Default | What it limits |
 |---|---|---|
-| `maxIterations` | `1000000` | Total loop steps in one evaluation, nested loops included, long `cat` results, long lists, long strings and large objects that `map`, `pipe` or `eachKey` return, and long lists and strings handled by arithmetic, `max`, `min`, `in`, `merge`, `cat`, `substr` and `missing` |
+| `maxIterations` | `1000000` | Total loop steps in one evaluation, nested loops included, long `cat` results, long lists, long strings and large objects that `map`, `pipe` or `eachKey` return, and long lists and strings handled by comparisons, arithmetic, `max`, `min`, `in`, `merge`, `cat`, `substr` and `missing` |
 | `maxArrayLength` | `32768` | The size of any list that is looped over or merged |
-| `maxStringLength` | `4194304` | The size of any string built with `cat` |
+| `maxStringLength` | `4194304` | The size of any string built with `cat`, or compared with another long string |
 | `maxDepth` | `0` | How deeply a `reduce` accumulator can nest. The results of `map` and `pipe` can nest one level further |
 | `maxRuleDepth` | `500` | How deeply the rule's JSON can be nested, counting objects and lists |
 
