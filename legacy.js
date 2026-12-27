@@ -1,8 +1,9 @@
 'use strict'
-import { buildString, temporary } from './compiler.js'
+import { buildString, temporary, isDeterministic } from './compiler.js'
 import { splitPathMemoized } from './utilities/splitPath.js'
 import chainingSupported from './utilities/chainingSupported.js'
 import { read, hasUnsafeKey } from './utilities/safeKey.js'
+import { assertKey, assertNotList, shortText } from './utilities/downgrade.js'
 import { Sync, OriginalImpl, Compiled } from './constants.js'
 
 /** @type {Record<'get' | 'missing' | 'missing_some' | 'var', { method: (...args) => any }>} **/
@@ -12,7 +13,7 @@ const legacyMethods = {
     method: ([data, key, defaultValue], context, above, engine) => {
       const notFound = defaultValue === undefined ? null : defaultValue
 
-      const subProps = splitPathMemoized(String(key))
+      const subProps = splitPathMemoized(String(assertKey(key, engine)))
       for (let i = 0; i < subProps.length; i++) {
         if (data === null || data === undefined) return notFound
         // Descending into context
@@ -78,7 +79,7 @@ const legacyMethods = {
         if (engine.allowFunctions || typeof context !== 'function') return context
         return null
       }
-      const subProps = splitPathMemoized(String(key))
+      const subProps = splitPathMemoized(String(assertKey(key, engine)))
       for (let i = 0; i < subProps.length; i++) {
         if (context === null || context === undefined) return notFound
 
@@ -90,7 +91,13 @@ const legacyMethods = {
       if (engine.allowFunctions || typeof context !== 'function') return context
       return null
     },
-    deterministic: (data, buildState) => buildState.insideIterator && !String(data).includes('../../'),
+    deterministic: (data, buildState) => {
+      if (!buildState.insideIterator) return false
+      const [key, fallback] = Array.isArray(data) ? data : [data]
+      // A path that is worked out when the rule runs could lead anywhere, and a fallback may read the data.
+      if (key && typeof key === 'object') return false
+      return !String(key).includes('../../') && isDeterministic(fallback, buildState.engine, buildState)
+    },
     optimizeUnary: true,
     compile: (data, buildState) => {
       let key = data
@@ -142,15 +149,17 @@ const legacyMethods = {
   missing: {
     [Sync]: true,
     optimizeUnary: false,
-    method: (checked, context) => {
+    method: (checked, context, above, engine) => {
       if (!checked.length) return []
+      // The answer can be as long as the list of keys, and a loop can ask many times over.
+      if (engine && Array.isArray(checked)) engine.charge(checked.length)
 
       // Check every item in checked
       const missing = []
 
       for (let i = 0; i < checked.length; i++) {
         // check context for the key, exiting early if any is null
-        const path = splitPathMemoized(String(checked[i]))
+        const path = splitPathMemoized(String(engine ? assertKey(checked[i], engine) : checked[i]))
         let data = context
         let found = true
         for (let j = 0; j < path.length; j++) {
@@ -195,13 +204,18 @@ const legacyMethods = {
   missing_some: {
     [Sync]: true,
     optimizeUnary: false,
-    method: ([needCount, options], context) => {
-      const missing = legacyMethods.missing.method(options, context)
+    method: ([needCount, options], context, above, engine) => {
+      assertNotList(shortText(needCount))
+      // Anything with a `length` would otherwise be read as a list of that many keys.
+      // eslint-disable-next-line no-throw-literal
+      if (!Array.isArray(options)) throw { type: 'Invalid Arguments' }
+      const missing = legacyMethods.missing.method(options, context, above, engine)
       if (options.length - missing.length >= needCount) return []
       return missing
     },
     compile: ([needCount, options], buildState) => {
-      if (!Array.isArray(options)) return false
+      // A count or a key that is worked out when the rule runs is left to the method, which checks it.
+      if (!Array.isArray(options) || (needCount && typeof needCount === 'object') || options.some(key => key && typeof key === 'object')) return false
       let compilation = legacyMethods.missing.compile(options, buildState)
       if (!compilation) compilation = buildState.compile`engine.methods.missing.method(${{ [Compiled]: JSON.stringify(options) }}, context)`
       return buildState.compile`${options.length} - (prev = ${compilation}).length < ${needCount} ? prev : []`

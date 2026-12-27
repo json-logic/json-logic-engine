@@ -1,9 +1,20 @@
 /**
+ * For a value that is about to be read as a number. Reading takes time in proportion to the length, and a loop can read
+ * the same text many times over; nothing that long is a number anyway, so it is treated as not being one.
+ * @param {any} item
+ */
+export function shortText (item) {
+  if (typeof item === 'string' && item.length > 1024) throw NaN
+  return item
+}
+
+/**
  * Used to precoerce a data value to a number, for the purposes of coalescing.
  * @param {any} item
  */
 export function precoerceNumber (item) {
   if (Number.isNaN(item)) throw NaN
+  shortText(item)
   if (!item) return item
   if (item && typeof item === 'object') throw NaN
   return item
@@ -31,34 +42,211 @@ export function assertSize (arr, size) {
 
 /**
  * Asserts that an object has a certain allowed depth.
+ *
+ * `map`, `filter` and `pipe` run this over their results, so it is written to allocate nothing for ordinary data.
+ * @param {any} item
+ * @param {number} [depthAllowed]
+ * @param {any} [engine] Given by `reduce`, which can check the same large object at every step: it is charged for.
  */
-export function assertAllowedDepth (item, depthAllowed = 0) {
+export function assertAllowedDepth (item, depthAllowed = 0, engine) {
   if (!item) return item
   if (depthAllowed === Infinity) return item
   if (typeof item !== 'object') return item
 
   // checks for depthAllowed levels of depth being objects
   if (Array.isArray(item)) {
+    // A long list can be held many times over, so it is remembered rather than read again. Short ones cost little, and
+    // nothing is set up until there is a long one.
+    let checked
     for (let i = 0; i < item.length; i++) {
-      if (typeof item[i] === 'object' && item[i]) {
-        // eslint-disable-next-line no-throw-literal
-        if (depthAllowed === 0) throw { type: 'Exceeded Allowed Depth' }
-        assertAllowedDepth(item[i], depthAllowed - 1)
+      const value = item[i]
+      if (typeof value !== 'object' || !value) continue
+      // eslint-disable-next-line no-throw-literal
+      if (depthAllowed === 0) throw { type: 'Exceeded Allowed Depth' }
+      if (Array.isArray(value) && value.length > 64) {
+        if (!checked) checked = new Set()
+        else if (checked.has(value)) continue
+        checked.add(value)
       }
+      assertAllowedDepth(value, depthAllowed - 1)
     }
   } else {
-    const keys = Object.keys(item)
-    for (let i = 0; i < keys.length; i++) {
-      const val = item[keys[i]]
-      if (typeof val === 'object' && val) {
-        // eslint-disable-next-line no-throw-literal
-        if (depthAllowed === 0) throw { type: 'Exceeded Allowed Depth' }
-        assertAllowedDepth(val, depthAllowed - 1)
-      }
+    let keys = 0
+    for (const key in item) {
+      keys++
+      const value = item[key]
+      if (typeof value !== 'object' || !value) continue
+      // eslint-disable-next-line no-throw-literal
+      if (depthAllowed === 0) throw { type: 'Exceeded Allowed Depth' }
+      assertAllowedDepth(value, depthAllowed - 1)
     }
+    if (engine && keys > 64) engine.charge(keys)
   }
 
   return item
+}
+
+/**
+ * The check of what `map` and `pipe` return: how deeply it is nested, and how much it would come to if written out.
+ *
+ * A list can hold the same long list or string any number of times, so it is charged for the length of each one, every
+ * time that it appears. Short ones, and records, cost nothing.
+ * @param {any} result
+ * @param {number} depthAllowed
+ * @param {any} engine
+ */
+export function assertResult (result, depthAllowed, engine) {
+  if (!Array.isArray(result)) return assertAllowedDepth(result, depthAllowed)
+  let total = 0
+  let checked
+  for (let i = 0; i < result.length; i++) {
+    const value = result[i]
+    if (typeof value === 'string') {
+      if (value.length > 65536) total += value.length >>> 9
+    } else if (typeof value === 'object' && value) {
+      // eslint-disable-next-line no-throw-literal
+      if (depthAllowed === 0) throw { type: 'Exceeded Allowed Depth' }
+      if (Array.isArray(value) && value.length > 64) {
+        total += value.length
+        // Reading it again would not find anything new.
+        if (!checked) checked = new Set()
+        else if (checked.has(value)) continue
+        checked.add(value)
+      }
+      if (Array.isArray(value)) assertAllowedDepth(value, depthAllowed - 1)
+      else chargeRecord(value, depthAllowed - 1, engine)
+    }
+  }
+  if (total) engine.charge(total)
+  return result
+}
+
+/**
+ * Checks an object inside a result. It may be the same one every time, so a large one is charged for on each
+ * appearance, straight away: reading it again and again is itself the cost.
+ * @param {any} record
+ * @param {number} depthAllowed
+ * @param {any} engine
+ */
+function chargeRecord (record, depthAllowed, engine) {
+  let keys = 0
+  let total = 0
+  for (const key in record) {
+    keys++
+    const value = record[key]
+    if (typeof value === 'string') {
+      if (value.length > 65536) total += value.length >>> 9
+    } else if (typeof value === 'object' && value) {
+      // eslint-disable-next-line no-throw-literal
+      if (depthAllowed === 0) throw { type: 'Exceeded Allowed Depth' }
+      if (Array.isArray(value) && value.length > 64) total += value.length
+      assertAllowedDepth(value, depthAllowed - 1)
+    }
+  }
+  if (keys > 64) total += keys
+  if (total) engine.charge(total)
+}
+
+/**
+ * The same charge for what `eachKey` returns, whose values can all be the same long list or string. A large object is
+ * charged for its keys as well, as a loop can build it many times over.
+ * @param {object} result
+ * @param {any} engine
+ */
+export function chargeObject (result, engine) {
+  const values = Object.values(result)
+  let total = values.length > 64 ? values.length : 0
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i]
+    if (typeof value === 'string') {
+      if (value.length > 65536) total += value.length >>> 9
+    } else if (Array.isArray(value) && value.length > 64) total += value.length
+  }
+  if (total) engine.charge(total)
+  return result
+}
+
+/**
+ * For a value that is about to be used as a key or a path, which turns it into text. Lists can share other lists, so a
+ * small one in memory can take practically forever to write out: unless `maxDepth` is off, they have to be flat.
+ * @param {any} key
+ * @param {any} engine
+ */
+export function assertKey (key, engine) {
+  // A path is split up every time it is used, and no real one is this long. A list is written out to make one.
+  let length = typeof key === 'string' ? key.length : 0
+  if (Array.isArray(key)) {
+    length = key.length
+    for (let i = 0; i < key.length && length <= 4096; i++) if (typeof key[i] === 'string') length += key[i].length
+  }
+  // eslint-disable-next-line no-throw-literal
+  if (length > 4096) throw { type: 'Invalid Arguments' }
+  if (Array.isArray(key) && engine.options.maxDepth !== Infinity) assertAllowedDepth(key, 0)
+  return key
+}
+
+/**
+ * For a value that is only ever a number, which a list would have to be written out to become.
+ * @param {any} value
+ */
+export function assertNotList (value) {
+  // eslint-disable-next-line no-throw-literal
+  if (Array.isArray(value)) throw { type: 'Invalid Arguments' }
+  return value
+}
+
+/**
+ * The same charge as `addAll` makes, for the other operators that work through a list.
+ * @template T
+ * @param {T} list
+ * @param {any} engine
+ * @returns {T}
+ */
+export function chargeList (list, engine) {
+  const { length } = /** @type {any} */ (list)
+  if (length > 64) engine.charge(length)
+  return list
+}
+
+/**
+ * `in`, charging for a long list. Looking through a list is much cheaper than a loop step, so one unit covers 64 items.
+ * That also leaves a long list that is written into the rule costing next to nothing.
+ * @param {any} container
+ * @param {any} item
+ * @param {any} engine
+ */
+export function containsWithin (container, item, engine) {
+  if (Array.isArray(container) && container.length > 64) engine.charge(container.length >>> 6)
+  else if (typeof container === 'string') {
+    // At worst a search looks at the whole of what is sought for every character of the text.
+    const sought = typeof item === 'string' ? Math.min(item.length, container.length) : 1
+    const cost = (container.length >>> 9) + Math.floor(container.length * sought / 8192)
+    if (cost) engine.charge(cost)
+  }
+  return contains(container, item)
+}
+
+/**
+ * `+` over a list that is only known when the rule runs. A loop can ask for it many times over, so a long list is
+ * charged for; short ones are not worth counting.
+ * @param {any[]} list
+ * @param {any} engine
+ */
+export function addAll (list, engine) {
+  if (list.length > 64) engine.charge(list.length)
+  let result = 0
+  for (let i = 0; i < list.length; i++) result = (+result) + (+precoerceNumber(list[i]))
+  return result
+}
+
+/**
+ * The `in` operator. Text is only searched for text: a list would have to be written out first.
+ * @param {any} container
+ * @param {any} item
+ */
+export function contains (container, item) {
+  if (typeof container === 'string') assertNotList(item)
+  return (container || []).includes(item)
 }
 
 /**

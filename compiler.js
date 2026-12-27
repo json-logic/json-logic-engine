@@ -11,8 +11,8 @@ import {
 import asyncIterators from './async_iterators.js'
 import { coerceArray } from './utilities/coerceArray.js'
 import { countArguments } from './utilities/countArguments.js'
-import { precoerceNumber, toNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth } from './utilities/downgrade.js'
-import { assertList, assertString, mergeArrays, startLoop } from './utilities/limits.js'
+import { precoerceNumber, toNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth, contains, addAll, chargeList, containsWithin, assertResult, chargeObject, shortText } from './utilities/downgrade.js'
+import { assertList, assertString, chargeString, mergeArrays, startLoop, joinList } from './utilities/limits.js'
 
 /**
  * Provides a simple way to compile logic into a function that can be run.
@@ -358,7 +358,7 @@ function takeBudgetRequest (buildState) {
 }
 
 // The names that the generated code may refer to; see processBuiltString.
-const SCOPE_NAMES = ['values', 'methods', 'notTraversed', 'asyncIterators', 'engine', 'above', 'coerceArray', 'precoerceNumber', 'toNumber', 'assertSize', 'compareCheck', 'checkOperands', 'chainLink', 'assertAllowedDepth', 'assertList', 'assertString', 'mergeArrays', 'startLoop']
+const SCOPE_NAMES = ['values', 'methods', 'notTraversed', 'asyncIterators', 'engine', 'above', 'coerceArray', 'precoerceNumber', 'toNumber', 'assertSize', 'compareCheck', 'checkOperands', 'chainLink', 'assertAllowedDepth', 'assertList', 'assertString', 'chargeString', 'mergeArrays', 'startLoop', 'joinList', 'contains', 'addAll', 'chargeList', 'containsWithin', 'assertResult', 'chargeObject', 'shortText']
 const LITERAL = /^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|"(?:[^"\\]|\\.)*")$/
 const VALUE_REFERENCE = /^values\[(\d+)\]$/
 
@@ -405,10 +405,10 @@ function processBuiltString (method, str, buildState, budget = false) {
 
   // Only the helpers that the code refers to are declared (a name that merely appears inside a string is harmless);
   // compiling the source dominates the cost of building, and the full list was about half of the text of a small rule.
-  const scope = { values, methods, notTraversed, asyncIterators, engine, above, coerceArray, precoerceNumber, toNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth, assertList, assertString, mergeArrays, startLoop }
+  const scope = { values, methods, notTraversed, asyncIterators, engine, above, coerceArray, precoerceNumber, toNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth, assertList, assertString, chargeString, mergeArrays, startLoop, joinList, contains, addAll, chargeList, containsWithin, assertResult, chargeObject, shortText }
   // Code that neither loops nor calls an operator cannot charge, so it needs no budget. (A rule whose own strings contain
   // these names is only treated as if it might.) Code that has to wait is given a runtime of its own instead.
-  const budgeted = budget && !buildState.asyncDetected && /startLoop|methods|notTraversed/.test(str)
+  const budgeted = budget && !buildState.asyncDetected && /startLoop|chargeString|joinList|mergeArrays|addAll|chargeList|containsWithin|assertResult|chargeObject|methods|notTraversed/.test(str)
   const used = SCOPE_NAMES.filter((name) => str.includes(name) || (budgeted && name === 'engine'))
   // Temporaries that the compilers asked for by name (see the comparison operators) are declared next to `prev`.
   const temporaries = [...new Set(str.match(/\b_t\d+\b/g) || [])]

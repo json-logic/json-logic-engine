@@ -130,7 +130,8 @@ function fold (name, root, defaultValue, engine, above) {
     const items = startLoop((typeof list === 'function' ? list(data, abv) : list) || [], engine.options.maxArrayLength, engine)
     // With nothing to combine, `reduce` answers with the initial value, and throws if there is none.
     if (Array.isArray(items) && !items.length) return typeof defaultValue === 'undefined' ? items.reduce(Boolean) : typeof initial === 'function' ? initial(data, abv) : initial
-    const total = called(method.optimizeUnary ? items : coerceArray(items), data, abv || above, engine)
+    // The list has been charged for already, so the operator is not given the engine to charge it again.
+    const total = called(method.optimizeUnary ? items : coerceArray(items), data, abv || above)
     const start = typeof defaultValue === 'undefined' ? (name === '+' ? 0 : 1) : typeof initial === 'function' ? initial(data, abv) : initial
     return called([total, start], data, abv || above, engine)
   }
@@ -160,12 +161,6 @@ function checkIdioms (logic, engine, above) {
 
     // Otherwise, C is not a function, and we can just return the result of the evaluation.
     return engine.truthy(C) ? T : F
-  }
-
-  if (logic.filter && engine.methods.filter[OriginalImpl] && Array.isArray(logic.filter) && logic.filter.length === 2) {
-    const [collection, filter] = logic.filter
-    const filterF = optimize(filter, engine, above)
-    if (typeof filterF !== 'function') return engine.truthy(filterF) ? optimize(collection, engine, above) : []
   }
 
   // Hyper-Optimizations for Comparison Operators.

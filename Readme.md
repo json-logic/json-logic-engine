@@ -200,13 +200,13 @@ const engine = new LogicEngine(undefined, { maxIterations: 100000 })
 
 | Option | Default | What it limits |
 |---|---|---|
-| `maxIterations` | `1000000` | Total loop steps in one evaluation, nested loops included |
+| `maxIterations` | `1000000` | Total loop steps in one evaluation, nested loops included, long `cat` results, long lists, long strings and large objects that `map`, `pipe` or `eachKey` return, and long lists and strings handled by arithmetic, `max`, `min`, `in`, `merge`, `cat`, `substr` and `missing` |
 | `maxArrayLength` | `32768` | The size of any list that is looped over or merged |
 | `maxStringLength` | `4194304` | The size of any string built with `cat` |
-| `maxDepth` | `0` | How deeply a `reduce` accumulator can nest |
+| `maxDepth` | `0` | How deeply a `reduce` accumulator can nest. The results of `map` and `pipe` can nest one level further |
 | `maxRuleDepth` | `500` | How deeply the rule's JSON can be nested, counting objects and lists |
 
-Set any limit to `Infinity` to turn it off.
+Set any limit to `Infinity` to turn it off. No object written into a rule, or built by `eachKey`, can have more than 1,000 keys.
 
 ---
 

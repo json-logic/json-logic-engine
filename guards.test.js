@@ -221,13 +221,13 @@ describe('maxIterations', () => {
         { if: [later(true), { map: [{ val: 'grid' }, { map: [{ val: [] }, 1] }] }, null] }
       ]
       for (const rule of rules) {
-        const expected = await (await create().build(rule))(data)
+        const expected = await (await create({ maxDepth: Infinity }).build(rule))(data)
         const needed = 15
-        const engine = create({ maxIterations: needed })
+        const engine = create({ maxIterations: needed, maxDepth: Infinity })
         const fn = await engine.build(rule)
         const results = await Promise.all([fn(data), fn(data), fn(data)])
         for (const result of results) assert.deepStrictEqual(result, expected, JSON.stringify(rule))
-        await assert.rejects((await create({ maxIterations: needed - 1 }).build(rule))(data), tooMany, JSON.stringify(rule))
+        await assert.rejects((await create({ maxIterations: needed - 1, maxDepth: Infinity }).build(rule))(data), tooMany, JSON.stringify(rule))
       }
     })
 
@@ -304,7 +304,8 @@ describe('the default budget', () => {
   for (const [name, create] of configs) {
     for (const [mode, evaluate] of modes) {
       test(`${name} ${mode} stops deeply nested loops without being asked`, async () => {
-        await assert.rejects(evaluate(create(), nested, {}), { type: 'Exceeded Allowed Iterations' })
+        // The depth limit would refuse this first, so it is turned off.
+        await assert.rejects(evaluate(create({ maxDepth: Infinity }), nested, {}), { type: 'Exceeded Allowed Iterations' })
       })
     }
   }
@@ -383,6 +384,391 @@ describe('maxRuleDepth', () => {
         await assert.rejects(evaluate(create(), nested(501), {}), tooNested)
         await assert.rejects(evaluate(create(), nested(100000), {}), tooNested)
         for (const rule of selfReferences()) await assert.rejects(evaluate(create(), rule, {}), tooNested)
+      })
+    }
+  }
+})
+
+describe('operators that build as much as they are given are charged', () => {
+  const tooMany = { type: 'Exceeded Allowed Iterations' }
+  const list = Array.from({ length: 10 }, (_, i) => i)
+  const data = { list, long: Array.from({ length: 100 }, () => 1), nested: [[1, 2], [3, [4, null]], null] }
+  const rules = {
+    merge: { merge: [{ val: 'list' }, { val: 'list' }] },
+    cat: { cat: ['a', { val: 'list' }, { val: 'list' }] },
+    missing: { missing: { merge: [{ val: 'list' }] } }
+  }
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      for (const [operator, rule] of Object.entries(rules)) {
+        test(`${name} ${mode}: ${operator}`, async () => {
+          await evaluate(create({ maxIterations: 100 }), rule, data)
+          await assert.rejects(evaluate(create({ maxIterations: 5 }), rule, data), tooMany)
+        })
+      }
+
+      test(`${name} ${mode}: cat of a long list from the data`, async () => {
+        await evaluate(create({ maxIterations: 100 }), { cat: { val: 'long' } }, data)
+        await assert.rejects(evaluate(create({ maxIterations: 99 }), { cat: { val: 'long' } }, data), tooMany)
+      })
+
+      test(`${name} ${mode}: nested lists are written as before`, async () => {
+        for (const maxIterations of [100, Infinity]) {
+          assert.strictEqual(await evaluate(create({ maxIterations }), { cat: ['<', { val: 'nested' }, '>'] }, data), `<${String(data.nested)}>`)
+        }
+      })
+    }
+  }
+})
+
+describe('a nested list cannot be turned into text', () => {
+  const cur = { var: '' }
+  // Thirty small lists, each holding the one before it twice: writing the last one out would take a billion steps.
+  const nested = (operation) => ({ pipe: [[1], ...Array(30).fill([cur, cur]), operation] })
+  const operations = {
+    in: { in: [cur, 'abc'] },
+    var: { var: cur },
+    val: { val: [[cur]] },
+    'val key': { val: [cur, 'a'] },
+    exists: { exists: [cur, 'a'] },
+    get: { get: [{ preserve: {} }, cur] },
+    missing: { missing: [cur] },
+    'missing_some keys': { missing_some: [1, [cur]] },
+    'missing_some count': { missing_some: [cur, ['a']] },
+    'substr start': { substr: ['abc', cur] },
+    'substr end': { substr: ['abc', 0, cur] }
+  }
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        for (const [operator, operation] of Object.entries(operations)) {
+          await assert.rejects(evaluate(create(), nested(operation), {}), (e) => /Exceeded Allowed Depth|Invalid Arguments/.test(e.type), operator)
+        }
+        // Flat lists still work where they did.
+        assert.strictEqual(await evaluate(create(), { in: [{ val: 'item' }, { val: 'list' }] }, { item: 2, list: [1, 2] }), true)
+        assert.strictEqual(await evaluate(create(), { var: { val: 'path' } }, { path: ['a'], a: 1 }), 1)
+      })
+    }
+  }
+})
+
+describe('missing_some with a key that is worked out when it runs', () => {
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        assert.deepStrictEqual(await evaluate(create(), { missing_some: [1, [{ val: 'key' }]] }, { key: 'a', a: 1 }), [])
+        assert.deepStrictEqual(await evaluate(create(), { missing_some: [1, [{ val: 'key' }]] }, { key: 'a' }), ['a'])
+      })
+    }
+  }
+})
+
+describe('long lists and strings cost budget when they are read over and over', () => {
+  const tooMany = { type: 'Exceeded Allowed Iterations' }
+  const data = { long: Array.from({ length: 100 }, () => 1), text: 'x'.repeat(6400) }
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        const sum = { '+': { val: 'long' } }
+        assert.strictEqual(await evaluate(create({ maxIterations: 100 }), sum, data), 100)
+        await assert.rejects(evaluate(create({ maxIterations: 99 }), sum, data), tooMany)
+        const piece = { substr: [{ val: 'text' }, 0, 3] }
+        assert.strictEqual(await evaluate(create({ maxIterations: 100 }), piece, data), 'xxx')
+        await assert.rejects(evaluate(create({ maxIterations: 99 }), piece, data), tooMany)
+        // A sum of the whole list is charged once, not once by `reduce` and again by `+`.
+        const reduce = { reduce: [{ val: 'long' }, { '+': [{ val: 'accumulator' }, { val: 'current' }] }, 0] }
+        assert.strictEqual(await evaluate(create({ maxIterations: 100 }), reduce, data), 100)
+      })
+    }
+  }
+})
+
+describe('every operator that works through a list is charged for a long one', () => {
+  const tooMany = { type: 'Exceeded Allowed Iterations' }
+  const data = { long: Array.from({ length: 100 }, () => 1), codes: Array.from({ length: 6400 }, (_, i) => i) }
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        for (const [operator, expected] of Object.entries({ '+': 100, '*': 1, '-': -98, '/': 1, '%': 0, max: 1, min: 1 })) {
+          const rule = { [operator]: { val: 'long' } }
+          assert.strictEqual(await evaluate(create({ maxIterations: 100 }), rule, data), expected, operator)
+          await assert.rejects(evaluate(create({ maxIterations: 99 }), rule, data), tooMany, operator)
+        }
+        const search = { in: [7, { val: 'codes' }] }
+        assert.strictEqual(await evaluate(create({ maxIterations: 100 }), search, data), true)
+        await assert.rejects(evaluate(create({ maxIterations: 99 }), search, data), tooMany)
+      })
+    }
+  }
+})
+
+describe('maxDepth on what `map` and `pipe` return', () => {
+  const tooDeep = { type: 'Exceeded Allowed Depth' }
+  const records = [{ name: 'a' }, { name: 'b' }]
+  const data = { records, tagged: [{ name: 'a', tags: ['x'] }], grid: [[1, 2], [3]], l: [1] }
+  const keep = (key) => ({ filter: [{ val: key }, true] })
+  const list = Array.from({ length: 100 }, () => 1)
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        // `map` is allowed one level more than the setting, and `filter` cannot add any.
+        assert.deepStrictEqual(await evaluate(create(), keep('records'), data), records)
+        assert.deepStrictEqual(await evaluate(create(), { map: [{ val: 'grid' }, { val: [] }] }, data), data.grid)
+        assert.deepStrictEqual(await evaluate(create(), keep('tagged'), data), data.tagged)
+        await assert.rejects(evaluate(create(), { map: [{ val: 'tagged' }, { val: [] }] }, data), tooDeep)
+        // `pipe` is allowed the extra level too.
+        assert.deepStrictEqual(await evaluate(create(), { pipe: [{ val: 'records' }, keep([])] }, data), records)
+        await assert.rejects(evaluate(create(), { pipe: [{ val: 'tagged' }, { val: [] }] }, data), tooDeep)
+        // Reading something deep is fine.
+        assert.strictEqual(await evaluate(create(), { pipe: [{ val: 'tagged' }, { val: [0, 'name'] }] }, data), 'a')
+      })
+
+      test(`${name} ${mode}: lists built to hold each other are refused, and long shared ones are read once`, async () => {
+        let shared = [1]
+        for (let i = 0; i < 30; i++) shared = { map: [[shared], [{ val: [] }, { val: [] }]] }
+        await assert.rejects(evaluate(create(), shared, {}), tooDeep)
+        const repeated = { map: [{ val: 'many' }, { val: [[2], 'list'] }] }
+        const start = Date.now()
+        await evaluate(create({ maxIterations: Infinity }), { map: [repeated, { val: [] }] }, { many: Array(30000).fill(list), list: Array(30000).fill(1) })
+        assert.ok(Date.now() - start < 3000)
+      })
+
+      test(`${name} ${mode}: a \`reduce\` follows the setting`, async () => {
+        const rule = { reduce: [{ val: 'l' }, { val: 'accumulator' }, [[1]]] }
+        await assert.rejects(evaluate(create(), rule, data), tooDeep)
+        assert.deepStrictEqual(await evaluate(create({ maxDepth: 1 }), rule, data), [[1]])
+      })
+    }
+  }
+})
+
+describe('long `cat` results are charged for', () => {
+  const tooMany = { type: 'Exceeded Allowed Iterations' }
+  const data = { short: 'x'.repeat(65536), long: 'x'.repeat(512000) }
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        const join = (key) => ({ cat: [{ val: key }, ''] })
+        await evaluate(create({ maxIterations: 1 }), join('short'), data)
+        await evaluate(create({ maxIterations: 1000 }), join('long'), data)
+        await assert.rejects(evaluate(create({ maxIterations: 999 }), join('long'), data), tooMany)
+      })
+    }
+  }
+})
+
+describe('a result that holds the same thing many times is charged for every one', () => {
+  const tooMany = { type: 'Exceeded Allowed Iterations' }
+  const list = Array.from({ length: 1000 }, () => 1)
+  const data = { list, many: Array.from({ length: 2000 }, () => 1), rows: Array.from({ length: 1000 }, () => list.slice(0, 100)), text: 'x'.repeat(100000) }
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        const repeat = (key) => ({ map: [{ val: 'many' }, { val: [[2], key] }] })
+        await assert.rejects(evaluate(create(), repeat('list'), data), tooMany)
+        await assert.rejects(evaluate(create({ maxIterations: 100000 }), repeat('text'), data), tooMany)
+        await assert.rejects(evaluate(create(), { pipe: [{ val: [] }, repeat('list')] }, data), tooMany)
+        // A real matrix is well within the budget, and short rows are free.
+        assert.strictEqual((await evaluate(create(), { map: [{ val: 'rows' }, { val: [] }] }, data)).length, 1000)
+      })
+    }
+  }
+})
+
+describe('`eachKey` is charged for what it holds and how large it is', () => {
+  const tooMany = { type: 'Exceeded Allowed Iterations' }
+  const data = { list: Array.from({ length: 1000 }, () => 1), text: 'x'.repeat(100000) }
+  const keys = (count, value) => ({ eachKey: Object.fromEntries(Array.from({ length: count }, (_, i) => ['k' + i, value])) })
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        for (const [rule, cost] of [[keys(3, { val: 'list' }), 3000], [keys(3, { val: 'text' }), 585], [keys(100, { val: ['list', 0] }), 100]]) {
+          await evaluate(create({ maxIterations: cost }), rule, data)
+          await assert.rejects(evaluate(create({ maxIterations: cost - 1 }), rule, data), tooMany)
+        }
+        // A small object of small values is free.
+        assert.deepStrictEqual(await evaluate(create({ maxIterations: 0 }), keys(2, { val: ['list', 0] }), data), { k0: 1, k1: 1 })
+      })
+    }
+  }
+})
+
+describe('large objects inside a result are charged for each time that they appear', () => {
+  const tooMany = { type: 'Exceeded Allowed Iterations' }
+  const wide = Object.fromEntries(Array.from({ length: 100 }, (_, i) => ['k' + i, 1]))
+  const data = { l: Array.from({ length: 10 }, () => 1), wide, holder: { text: 'x'.repeat(102400) } }
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        for (const [key, cost] of [['wide', 10 + 1000], ['holder', 10 + 2000]]) {
+          const rule = { map: [{ val: 'l' }, { val: [[2], key] }] }
+          await evaluate(create({ maxIterations: cost }), rule, data)
+          await assert.rejects(evaluate(create({ maxIterations: cost - 1 }), rule, data), tooMany)
+        }
+      })
+    }
+  }
+})
+
+describe('rules that looped, grew or answered wrongly', () => {
+  const data = { k: 'missing', list: [1, 2, 3], wide: Array.from({ length: 100 }, () => 1) }
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      describe(`${name} ${mode}`, () => {
+        test('climbing past the top stops', async () => {
+          for (const climb of [1e12, 'Infinity', -1e12]) {
+            assert.strictEqual(await evaluate(create(), { val: [[climb]] }, data), null)
+            assert.deepStrictEqual(await evaluate(create(), { map: [[1], { val: [[climb], 'k'] }] }, data), [null])
+          }
+        })
+
+        test('nested `try` takes time in proportion to its depth', async () => {
+          let rule = 1
+          for (let i = 0; i < 100; i++) rule = { try: [rule] }
+          assert.strictEqual(await evaluate(create(), rule, data), 1)
+        })
+
+        test('`missing_some` needs a list of keys', async () => {
+          for (const keys of [{ eachKey: { length: 1e9 } }, { cat: ['a', 'b'] }]) {
+            await assert.rejects(evaluate(create(), { missing_some: [1, keys] }, data), { type: 'Invalid Arguments' })
+          }
+        })
+
+        test('`keys` is charged for a long list', async () => {
+          assert.strictEqual((await evaluate(create({ maxIterations: 100 }), { keys: [{ val: 'wide' }] }, data)).length, 100)
+          await assert.rejects(evaluate(create({ maxIterations: 99 }), { keys: [{ val: 'wide' }] }, data), { type: 'Exceeded Allowed Iterations' })
+        })
+
+        test('a path that is worked out inside an iterator reads the data', async () => {
+          for (const operator of ['var', 'val']) {
+            const rule = { map: [[1], { [operator]: [{ val: [[2], 'k'] }] }] }
+            assert.deepStrictEqual(await evaluate(create(), rule, { k: 'found', found: 1 }), [null])
+          }
+          assert.deepStrictEqual(await evaluate(create(), { map: [[1], { var: [{ val: [[2], 'k'] }, 'none'] }] }, data), ['none'])
+          assert.deepStrictEqual(await evaluate(create(), { map: [[1], { var: ['nope', { val: [[2], 'k'] }] }] }, data), ['missing'])
+        })
+
+        test('`eachKey` keeps a `__proto__` key', async () => {
+          const rule = JSON.parse('{"eachKey":{"__proto__":{"val":"k"},"b":2}}')
+          const result = await evaluate(create(), rule, data)
+          assert.deepStrictEqual(Object.keys(result), ['__proto__', 'b'])
+          assert.strictEqual(Object.getPrototypeOf(result), Object.prototype)
+        })
+
+        test('`filter` with a constant test still only filters lists', async () => {
+          assert.deepStrictEqual(await evaluate(create(), { filter: ['abc', true] }, data), [])
+          assert.deepStrictEqual(await evaluate(create(), { filter: [{ val: 'list' }, true] }, data), data.list)
+          await assert.rejects(evaluate(create({ maxArrayLength: 2 }), { filter: [{ val: 'list' }, true] }, data), { type: 'Exceeded Allowed Length' })
+        })
+      })
+    }
+  }
+})
+
+describe('long text is only read where long text makes sense', () => {
+  const long = ' '.repeat(100000)
+  const data = { long, list: [long], digits: '1'.repeat(1024), text: 'x'.repeat(100000) + 'needle' }
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        const engine = create()
+        // Nothing this long is read as a number.
+        for (const rule of [{ '+': [{ val: 'long' }, 1] }, { '-': [{ val: 'long' }, 1] }, { '*': { val: 'list' } }, { '+': { val: 'long' } }, { '<': [{ val: 'long' }, 1] }, { try: [{ '+': [{ val: 'long' }, 1] }] }]) {
+          await assert.rejects(evaluate(engine, rule, data), () => true, JSON.stringify(rule))
+        }
+        assert.strictEqual(await evaluate(engine, { '>': [{ val: 'digits' }, 1] }, data), true)
+        // Nor used as a path, by itself or in a list.
+        for (const rule of [{ var: { val: 'long' } }, { var: [{ val: 'list' }] }, { get: [{ val: '' }, { val: 'long' }] }, { missing: [{ val: 'long' }] }]) {
+          await assert.rejects(evaluate(engine, rule, data), { type: 'Invalid Arguments' }, JSON.stringify(rule))
+        }
+        // Long text can still be searched, at a price.
+        const search = { in: ['needle', { val: 'text' }] }
+        assert.strictEqual(await evaluate(engine, search, data), true)
+        await assert.rejects(evaluate(create({ maxIterations: 100 }), search, data), { type: 'Exceeded Allowed Iterations' })
+        assert.strictEqual(await evaluate(create({ maxIterations: 0 }), { in: ['b', 'abc'] }, data), true)
+      })
+    }
+  }
+})
+
+describe('`eachKey` builds at most 1,000 keys', () => {
+  const keys = (count) => ({ eachKey: Object.fromEntries(Array.from({ length: count }, (_, i) => ['k' + i, { val: 'a' }])) })
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        assert.strictEqual(Object.keys(await evaluate(create(), keys(1000), { a: 1 })).length, 1000)
+        await assert.rejects(evaluate(create(), keys(1001), { a: 1 }), { type: 'Exceeded Allowed Length' })
+      })
+    }
+  }
+})
+
+describe('a large object that is tested over and over is charged for', () => {
+  const tooMany = { type: 'Exceeded Allowed Iterations' }
+  const wide = Object.fromEntries(Array.from({ length: 100 }, (_, i) => ['k' + i, 1]))
+  const data = { wide, small: { a: 1 }, l: [1, 2] }
+  const o = { val: 'wide' }
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        // Truthiness is only charged for with optimization off: otherwise a rule cannot hold a large object at all.
+        const unoptimized = create().disableInterpretedOptimization && mode === 'run'
+        const tests = unoptimized ? [{ '!': [o] }, { '!!': [o] }, { if: [o, 1, 2] }, { and: [o, 1] }, { or: [o, 1] }] : []
+        for (const rule of [...tests, { length: [o] }]) {
+          await evaluate(create({ maxIterations: 110 }), rule, data)
+          await assert.rejects(evaluate(create({ maxIterations: 99 }), rule, data), tooMany, JSON.stringify(rule))
+        }
+        // `reduce` checks the initial value, and what each step returns: here one step over one item.
+        const reduce = { reduce: [[1], { val: 'accumulator' }, o] }
+        await evaluate(create({ maxIterations: 310 }), reduce, data)
+        await assert.rejects(evaluate(create({ maxIterations: 199 }), reduce, data), tooMany)
+        // Small objects cost nothing.
+        assert.strictEqual(await evaluate(create({ maxIterations: 0 }), { '!!': [{ val: 'small' }] }, data), true)
+      })
+    }
+  }
+})
+
+describe('`reduce` with an initial value from the data', () => {
+  const data = { start: 100, obj: { a: 1 } }
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        const sum = { reduce: [[1, 2], { '+': [{ var: 'accumulator' }, { var: 'current' }] }, { var: 'start' }] }
+        assert.strictEqual(await evaluate(create(), sum, data), 103)
+        assert.deepStrictEqual(await evaluate(create(), { reduce: [[1], { var: 'accumulator' }, { var: 'obj' }] }, data), data.obj)
+      })
+    }
+  }
+})
+
+describe('objects written into a rule have at most 1,000 keys', () => {
+  const tooLong = { type: 'Exceeded Allowed Length' }
+  const object = (count) => Object.fromEntries(Array.from({ length: count }, (_, i) => ['k' + i, 1]))
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      const optimized = !(create().disableInterpretedOptimization && mode === 'run')
+      test(`${name} ${mode}`, async () => {
+        assert.strictEqual(await evaluate(create(), { '!!': [{ preserve: object(1000) }] }, {}), true)
+        if (!optimized) return
+        for (const rule of [{ '!!': [{ preserve: object(1001) }] }, { '!!': [{ preserve: [{ deep: object(1001) }] }] }]) {
+          await assert.rejects(evaluate(create(), rule, {}), tooLong)
+        }
       })
     }
   }
