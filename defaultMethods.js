@@ -144,7 +144,7 @@ const defaultMethods = {
     if (typeof data === 'object' && !Array.isArray(data)) throw NaN
     if (data[0] && typeof data[0] === 'object') throw NaN
     if (data.length === 0) throw INVALID_ARGUMENTS
-    if (data.length === 1) return -shortText(data[0])
+    if (data.length === 1) return precoerceNumber(-shortText(data[0]))
     if (engine && data.length > 64) engine.charge(data.length)
     let res = shortText(data[0])
     for (let i = 1; i < data.length; i++) {
@@ -618,7 +618,7 @@ const defaultMethods = {
       selector = startLoop(runOptimizedOrFallback(selector, engine, context, above) || [], engine.options.maxArrayLength, engine)
 
       for (let i = 0; i < selector.length; i++) {
-        if (engine.truthy(runOptimizedOrFallback(mapper, engine, selector[i], [selector, context, above]))) return true
+        if (engine.truthy(runOptimizedOrFallback(mapper, engine, selector[i], [{ iterator: selector, index: i }, context, above]))) return true
       }
       return false
     }
@@ -633,7 +633,7 @@ const defaultMethods = {
       const mapper = args[1]
 
       for (let i = 0; i < selector.length; i++) {
-        if (!engine.truthy(runOptimizedOrFallback(mapper, engine, selector[i], [selector, context, above]))) return false
+        if (!engine.truthy(runOptimizedOrFallback(mapper, engine, selector[i], [{ iterator: selector, index: i }, context, above]))) return false
       }
       return true
     },
@@ -840,12 +840,15 @@ const defaultMethods = {
       return assertResult(answer, engine.options.maxDepth + 1, engine)
     },
     compile: (args, buildState) => {
+      // The method is what rejects anything else.
+      if (!Array.isArray(args) || !args.length) return false
       let res = buildState.compile`${args[0]}`
       for (let i = 1; i < args.length; i++) res = buildState.compile`${build(args[i], { ...buildState, extraArguments: 'above', avoidInlineAsync: true })}(${res}, [null, context, above])`
       return checkedCode(res, buildState)
     },
     deterministic: (data, buildState) => {
-      if (!Array.isArray(data)) return false
+      // An empty pipe is left to the method: there is no value to write into the code.
+      if (!Array.isArray(data) || !data.length) return false
       data = [...data]
       const first = data.shift()
       return isDeterministic(first, buildState.engine, buildState) && isDeterministic(data, buildState.engine, { ...buildState, insideIterator: true })

@@ -21,7 +21,7 @@ const legacyMethods = {
         if (data === undefined) return notFound
       }
 
-      if (engine.allowFunctions || typeof data[key] !== 'function') return data
+      if (engine.allowFunctions || typeof data !== 'function') return data
       return null
     },
     deterministic: true,
@@ -40,15 +40,16 @@ const legacyMethods = {
         key = key.toString()
         const pieces = splitPathMemoized(key)
         if (hasUnsafeKey(pieces)) return false
-        if (!chainingSupported()) {
-          return `(((a,b) => (typeof a === 'undefined' || a === null) ? b : a)(${pieces.reduce(
+        const res = !chainingSupported()
+          ? `(((a,b) => (typeof a === 'undefined' || a === null) ? b : a)(${pieces.reduce(
                 (text, i) => `((a) => a === null || a === undefined ? undefined : a[${JSON.stringify(i)}])(${text})`,
                 `(${buildString(obj, buildState)})`
               )}, ${buildString(defaultValue, buildState)}))`
-        }
-        return `((${buildString(obj, buildState)})${pieces
+          : `((${buildString(obj, buildState)})${pieces
               .map((i) => `?.[${buildString(i, buildState)}]`)
               .join('')} ?? ${buildString(defaultValue, buildState)})`
+        if (buildState.engine.allowFunctions) return res
+        return `(typeof (prev = ${res}) === 'function' ? null : prev)`
       }
       return false
     }

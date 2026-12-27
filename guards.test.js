@@ -792,3 +792,36 @@ describe('brackets around a single operator', () => {
     }
   }
 })
+
+describe('some, all, none, get, pipe and negation agree across modes', () => {
+  const data = { list: [2, 3], obj: { k: 1 } }
+  const position = { val: [[1], 'index'] }
+  const method = { get: [{ val: 'obj' }, 'toString'] }
+  const cases = [
+    [{ some: [{ val: 'list' }, position] }, true],
+    [{ none: [{ val: 'list' }, position] }, false],
+    [{ all: [{ val: 'list' }, { val: [[1], 'iterator', 1] }] }, true],
+    [method, null],
+    [{ get: [{ val: 'obj' }, 'toString', 5] }, null],
+    [{ get: [1, 'toString'] }, null],
+    [{ get: [{ val: 'obj' }, { cat: ['to', 'String'] }] }, null],
+    [{ get: [{ val: 'obj' }, 'k'] }, 1],
+    [{ try: [{ pipe: 1 }, 1] }, 1],
+    [{ pipe: [] }, undefined],
+    [{ try: [{ '-': 'b' }, 1] }, 1]
+  ]
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        for (const [rule, expected] of cases) assert.strictEqual(await evaluate(create(), rule, data), expected, JSON.stringify(rule))
+      })
+    }
+  }
+
+  test('get returns a function only when functions are allowed', async () => {
+    for (const [, create] of configs) {
+      for (const [, evaluate] of modes) assert.strictEqual(typeof await evaluate(Object.assign(create(), { allowFunctions: true }), method, data), 'function')
+    }
+  })
+})
