@@ -978,3 +978,36 @@ describe('long strings cost budget each time that they are compared', () => {
     }
   }
 })
+
+describe('an error in part of a rule is only raised if that part runs', () => {
+  const data = { a: 1 }
+  const parts = [{ max: [] }, { '-': [] }, { '/': [1, 0] }, { '<': ['x', 1] }, { '<': ['x', 1, 2] }, { map: 1 }, { val: [{ max: [] }] }, { var: { max: [] } }, { eachKey: { k: { max: [] } } }]
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        for (const part of parts) {
+          for (const rule of [{ '??': [1, part] }, { if: [true, 1, part] }, { if: [{ val: 'a' }, 1, part] }, { try: [1, part] }]) {
+            assert.strictEqual(await evaluate(create(), rule, data), 1, JSON.stringify(rule))
+          }
+          await assert.rejects(evaluate(create(), part, data), JSON.stringify(part))
+          assert.strictEqual(await evaluate(create(), { try: [part, 'caught'] }, data), 'caught', JSON.stringify(part))
+        }
+      })
+    }
+
+    test(`${name}: an unknown operator is still reported when building`, async () => {
+      await assert.rejects(async () => create().build({ if: [true, 1, { nothing: [] }] }), { type: 'Unknown Operator' })
+    })
+  }
+})
+
+describe('`cat` of nothing is an empty string', () => {
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        for (const rule of [{ cat: null }, { cat: [null] }, { cat: { val: 'missing' } }]) assert.strictEqual(await evaluate(create(), rule, {}), '', JSON.stringify(rule))
+      })
+    }
+  }
+})

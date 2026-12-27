@@ -787,6 +787,8 @@ const defaultMethods = {
     method: (arr, context, above, engine) => {
       const max = engine.options.maxStringLength
       if (typeof arr === 'string') return assertString(arr, max)
+      // Nothing joins to nothing, as it does inside a list.
+      if (arr === null || arr === undefined) return ''
       if (!Array.isArray(arr)) return assertString(arr.toString(), max)
       // The list may come from the data rather than be written into the rule, and a loop can ask many times over. The
       // handful of arguments that are written out are not worth counting.

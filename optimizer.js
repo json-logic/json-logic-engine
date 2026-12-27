@@ -1,5 +1,5 @@
 // This is the synchronous version of the optimizer; which the Async one should be based on.
-import { isDeterministic } from './compiler.js'
+import { isDeterministic, isDeferrable } from './compiler.js'
 import { OriginalImpl } from './constants.js'
 import { coerceArray } from './utilities/coerceArray.js'
 import { precoerceNumber, chargeText } from './utilities/downgrade.js'
@@ -241,6 +241,35 @@ function isFold (mapper, name, engine) {
   return (first === 'accumulator' && second === 'current') || (first === 'current' && second === 'accumulator')
 }
 
+function optimizeOperation (logic, engine, above) {
+  const idiomEnhancement = checkIdioms(logic, engine, above)
+  if (typeof idiomEnhancement !== 'undefined') return idiomEnhancement
+
+  const keys = Object.keys(logic)
+  const methodName = keys[0]
+
+  if (keys.length === 0) return logic
+
+  const isData = engine.isData(logic, methodName)
+  if (isData) return () => logic
+
+  // eslint-disable-next-line no-throw-literal
+  if (keys.length > 1) throw { type: 'Unknown Operator' }
+
+  // If we have a deterministic function, we can just return the result of the evaluation,
+  // basically inlining the operation.
+  const deterministic = !engine.disableInline && isDeterministic(logic, engine, { engine })
+
+  if (engine.methods[methodName]) {
+    const result = getMethod(logic, engine, methodName, above)
+    if (deterministic) return result()
+    return result
+  }
+
+  // eslint-disable-next-line no-throw-literal
+  throw { type: 'Unknown Operator', key: methodName }
+}
+
 /**
  * Processes the logic for the engine once so that it doesn't need to be traversed again.
  * @param {*} logic
@@ -256,32 +285,13 @@ export function optimize (logic, engine, above = []) {
   };
 
   if (logic && typeof logic === 'object') {
-    const idiomEnhancement = checkIdioms(logic, engine, above)
-    if (typeof idiomEnhancement !== 'undefined') return idiomEnhancement
-
-    const keys = Object.keys(logic)
-    const methodName = keys[0]
-
-    if (keys.length === 0) return logic
-
-    const isData = engine.isData(logic, methodName)
-    if (isData) return () => logic
-
-    // eslint-disable-next-line no-throw-literal
-    if (keys.length > 1) throw { type: 'Unknown Operator' }
-
-    // If we have a deterministic function, we can just return the result of the evaluation,
-    // basically inlining the operation.
-    const deterministic = !engine.disableInline && isDeterministic(logic, engine, { engine })
-
-    if (engine.methods[methodName]) {
-      const result = getMethod(logic, engine, methodName, above)
-      if (deterministic) return result()
-      return result
+    try {
+      return optimizeOperation(logic, engine, above)
+    } catch (error) {
+      // Raised only if this part of the rule runs: see `isDeferrable`.
+      if (!isDeferrable(error)) throw error
+      return () => { throw error }
     }
-
-    // eslint-disable-next-line no-throw-literal
-    throw { type: 'Unknown Operator', key: methodName }
   }
 
   return logic
