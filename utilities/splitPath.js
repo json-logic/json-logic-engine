@@ -2,6 +2,7 @@ const parsedPaths = new Map()
 
 /**
  * Splits a path string into an array of parts; lightly memoized.
+ * Only short paths are kept, as a rule can make a path as long as a string is allowed to be.
  * It will reset the entire cache after 2048 paths, this could be improved
  * by implementing an LRU cache or something, but I'm trying to keep
  * this library fairly dep free, and the code not too cumbersome.
@@ -16,7 +17,7 @@ export function splitPathMemoized (str) {
   if (parsedPaths.has(str)) return parsedPaths.get(str)
   if (parsedPaths.size > 2048) parsedPaths.clear()
   const parts = splitPath(str)
-  parsedPaths.set(str, parts)
+  if (str.length <= 256) parsedPaths.set(str, parts)
   return parts
 }
 

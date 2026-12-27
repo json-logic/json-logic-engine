@@ -7,8 +7,8 @@ import declareSync from './utilities/declareSync.js'
 import { build, buildString, processBuiltString, temporary } from './compiler.js'
 import chainingSupported from './utilities/chainingSupported.js'
 import legacyMethods from './legacy.js'
-import { precoerceNumber, assertAllowedDepth } from './utilities/downgrade.js'
-import { assertString, mergeArrays, startLoop } from './utilities/limits.js'
+import { precoerceNumber, assertAllowedDepth, assertKey, assertNotList, contains, containsWithin, assertResult, chargeObject, shortText, errorType, chargeText } from './utilities/downgrade.js'
+import { assertString, chargeString, mergeArrays, startLoop, joinList } from './utilities/limits.js'
 import { readable, read, allStaticSafeKeys } from './utilities/safeKey.js'
 
 const INVALID_ARGUMENTS = { type: 'Invalid Arguments' }
@@ -93,71 +93,76 @@ function runOptimizedOrFallback (logic, engine, data, above) {
 const chainOperators = ['<', '<=', '>', '>=', '==', '!=']
 const oldAll = createArrayIterativeMethod('every', true)
 const defaultMethods = {
-  '+': (data) => {
+  '+': (data, context, above, engine) => {
     if (!data) return 0
-    if (typeof data === 'string') return precoerceNumber(+data)
+    if (typeof data === 'string') return precoerceNumber(+shortText(data))
     if (typeof data === 'number') return precoerceNumber(+data)
     if (typeof data === 'boolean') return precoerceNumber(+data)
     if (typeof data === 'object' && !Array.isArray(data)) throw NaN
+    if (engine && data.length > 64) engine.charge(data.length)
     let res = 0
     for (let i = 0; i < data.length; i++) {
       if (data[i] && typeof data[i] === 'object') throw NaN
-      res += +data[i]
+      res += +shortText(data[i])
     }
     if (Number.isNaN(res)) throw NaN
     return res
   },
-  '*': (data) => {
+  '*': (data, context, above, engine) => {
     if (data.length === 0) return 1
+    if (engine && data.length > 64) engine.charge(data.length)
     let res = 1
     for (let i = 0; i < data.length; i++) {
       if (data[i] && typeof data[i] === 'object') throw NaN
-      res *= +data[i]
+      res *= +shortText(data[i])
     }
     if (Number.isNaN(res)) throw NaN
     return res
   },
-  '/': (data) => {
+  '/': (data, context, above, engine) => {
     if (data[0] && typeof data[0] === 'object') throw NaN
 
     if (data.length === 0) throw INVALID_ARGUMENTS
     if (data.length === 1) {
-      if (!+data[0] || (data[0] && typeof data[0] === 'object')) throw NaN
+      if (!+shortText(data[0]) || (data[0] && typeof data[0] === 'object')) throw NaN
       return 1 / +data[0]
     }
-    let res = +data[0]
+    if (engine && data.length > 64) engine.charge(data.length)
+    let res = +shortText(data[0])
     for (let i = 1; i < data.length; i++) {
       if ((data[i] && typeof data[i] === 'object') || !data[i]) throw NaN
-      res /= +data[i]
+      res /= +shortText(data[i])
     }
     if (Number.isNaN(res) || res === Infinity) throw NaN
     return res
   },
-  '-': (data) => {
+  '-': (data, context, above, engine) => {
     if (!data) return 0
-    if (typeof data === 'string') return precoerceNumber(-data)
+    if (typeof data === 'string') return precoerceNumber(-shortText(data))
     if (typeof data === 'number') return precoerceNumber(-data)
     if (typeof data === 'boolean') return precoerceNumber(-data)
     if (typeof data === 'object' && !Array.isArray(data)) throw NaN
     if (data[0] && typeof data[0] === 'object') throw NaN
     if (data.length === 0) throw INVALID_ARGUMENTS
-    if (data.length === 1) return -data[0]
-    let res = data[0]
+    if (data.length === 1) return precoerceNumber(-shortText(data[0]))
+    if (engine && data.length > 64) engine.charge(data.length)
+    let res = shortText(data[0])
     for (let i = 1; i < data.length; i++) {
       if (data[i] && typeof data[i] === 'object') throw NaN
-      res -= +data[i]
+      res -= +shortText(data[i])
     }
     if (Number.isNaN(res)) throw NaN
     return res
   },
-  '%': (data) => {
+  '%': (data, context, above, engine) => {
     if (data[0] && typeof data[0] === 'object') throw NaN
 
     if (data.length < 2) throw INVALID_ARGUMENTS
-    let res = +data[0]
+    if (engine && data.length > 64) engine.charge(data.length)
+    let res = +shortText(data[0])
     for (let i = 1; i < data.length; i++) {
       if (data[i] && typeof data[i] === 'object') throw NaN
-      res %= +data[i]
+      res %= +shortText(data[i])
     }
     if (Number.isNaN(res)) throw NaN
     return res
@@ -169,8 +174,9 @@ const defaultMethods = {
     // eslint-disable-next-line no-throw-literal
     throw { type }
   },
-  max: (data) => {
+  max: (data, context, above, engine) => {
     if (!data.length || typeof data[0] !== 'number') throw INVALID_ARGUMENTS
+    if (engine && data.length > 64) engine.charge(data.length)
     let max = data[0]
     for (let i = 1; i < data.length; i++) {
       if (typeof data[i] !== 'number') throw INVALID_ARGUMENTS
@@ -178,8 +184,9 @@ const defaultMethods = {
     }
     return max
   },
-  min: (data) => {
+  min: (data, context, above, engine) => {
     if (!data.length || typeof data[0] !== 'number') throw INVALID_ARGUMENTS
+    if (engine && data.length > 64) engine.charge(data.length)
     let min = data[0]
     for (let i = 1; i < data.length; i++) {
       if (typeof data[i] !== 'number') throw INVALID_ARGUMENTS
@@ -187,7 +194,7 @@ const defaultMethods = {
     }
     return min
   },
-  in: ([item, array]) => (array || []).includes(item),
+  in: ([item, array], context, above, engine) => engine ? containsWithin(array, item, engine) : contains(array, item),
   preserve: {
     lazy: true,
     method: declareSync((i) => i, true),
@@ -354,7 +361,7 @@ const defaultMethods = {
       for (let i = 0; i < arr.length; i++) {
         try {
           // Todo: make this message thing more robust.
-          if (lastError) item = runOptimizedOrFallback(arr[i], engine, { type: lastError.type || lastError.error || lastError.message || lastError.constructor.name }, [null, context, above])
+          if (lastError) item = runOptimizedOrFallback(arr[i], engine, { type: errorType(lastError) }, [null, context, above])
           else item = runOptimizedOrFallback(arr[i], engine, context, above)
           return item
         } catch (e) {
@@ -373,7 +380,7 @@ const defaultMethods = {
       for (let i = 0; i < arr.length; i++) {
         try {
           // Todo: make this message thing more robust.
-          if (lastError) item = await engine.run(arr[i], { type: lastError.type || lastError.error || lastError.message || lastError.constructor.name }, { above: [null, _1, _2] })
+          if (lastError) item = await engine.run(arr[i], { type: errorType(lastError) }, { above: [null, _1, _2] })
           else item = await engine.run(arr[i], _1, { above: _2 })
           return item
         } catch (e) {
@@ -385,7 +392,9 @@ const defaultMethods = {
       throw lastError
     },
     deterministic: (data, buildState) => {
-      return isDeterministic(data[0], buildState.engine, { ...buildState, insideTry: true }) && isDeterministic(data, buildState.engine, { ...buildState, insideIterator: true, insideTry: true })
+      // Each branch is looked through once: doing the first one twice doubles the work at every level of nesting.
+      const [first, ...rest] = Array.isArray(data) ? data : [data]
+      return isDeterministic(first, buildState.engine, { ...buildState, insideTry: true }) && isDeterministic(rest, buildState.engine, { ...buildState, insideIterator: true, insideTry: true })
     },
     lazy: true,
     compile: (data, buildState) => {
@@ -394,10 +403,12 @@ const defaultMethods = {
 
       try {
         // This is a very specific optimization to speed up the common case of trying to coerce a value to a number, and falling back to a different value.
-        if ('+' in data[0] && data.length > 1) {
-          res = buildState.compile`((context, above) => { try { const precoerceNumber = a => a; return Number.isNaN(prev = ${data[0]}) ? ${data[1]} : prev  } catch(err) { above = [null, context, above]; context = { type: err.type || err.message || err.toString() }; `
+        // Only for a constant fallback: anything else would be compiled a second time below, doubling the work at every level of
+        // nesting, and belongs in the `catch`, where it reads the error rather than the data.
+        if (data[0] && typeof data[0] === 'object' && '+' in data[0] && data.length > 1 && (!data[1] || typeof data[1] !== 'object')) {
+          res = buildState.compile`((context, above) => { try { const precoerceNumber = shortText; return Number.isNaN(prev = ${data[0]}) ? ${data[1]} : prev  } catch(err) { above = [null, context, above]; context = { type: errorType(err) }; `
         } else {
-          res = buildState.compile`((context, above) => { try { return ${data[0]} } catch(err) { above = [null, context, above]; context = { type: err.type || err.message || err.toString() }; `
+          res = buildState.compile`((context, above) => { try { return ${data[0]} } catch(err) { above = [null, context, above]; context = { type: errorType(err) }; `
         }
       } catch (err) {
         // eslint-disable-next-line no-ex-assign
@@ -409,7 +420,7 @@ const defaultMethods = {
         for (let i = 1; i < data.length; i++) {
           try {
             if (i === data.length - 1) res = buildState.compile`${res} try { return ${data[i]} } catch(err) { throw err; } `
-            else res = buildState.compile`${res} try { return ${data[i]} } catch(err) { context = { type: err.type || err.message || err.toString() }; } `
+            else res = buildState.compile`${res} try { return ${data[i]} } catch(err) { context = { type: errorType(err) }; } `
           } catch (err) {
             // eslint-disable-next-line no-ex-assign
             if (Number.isNaN(err)) err = { type: 'NaN' }
@@ -465,7 +476,12 @@ const defaultMethods = {
       return false
     }
   },
-  substr: ([string, from, end]) => {
+  substr: ([string, from, end], context, above, engine) => {
+    assertNotList(shortText(from))
+    assertNotList(shortText(end))
+    // Taking a piece of a string that was joined together makes a copy of all of it, which the piece then holds on to.
+    // So it is the whole string that is charged for, and only a long one.
+    if (string.length > 1024) engine.charge(string.length >>> 6)
     if (end < 0) {
       const result = string.substr(from)
       return result.substr(0, result.length + end)
@@ -478,7 +494,7 @@ const defaultMethods = {
       const parsed = runOptimizedOrFallback(data, engine, context, above)
       const i = Array.isArray(data) ? parsed[0] : parsed
       if (typeof i === 'string' || Array.isArray(i)) return i.length
-      if (i && typeof i === 'object') return Object.keys(i).length
+      if (i && typeof i === 'object') return countKeys(i, engine)
       throw INVALID_ARGUMENTS
     },
     asyncMethod: async (data, context, above, engine) => {
@@ -486,7 +502,7 @@ const defaultMethods = {
       const parsed = await runOptimizedOrFallback(data, engine, context, above)
       const i = Array.isArray(data) ? parsed[0] : parsed
       if (typeof i === 'string' || Array.isArray(i)) return i.length
-      if (i && typeof i === 'object') return Object.keys(i).length
+      if (i && typeof i === 'object') return countKeys(i, engine)
       throw INVALID_ARGUMENTS
     },
     deterministic: (data, buildState) => isDeterministic(data, buildState.engine, buildState),
@@ -510,6 +526,7 @@ const defaultMethods = {
         if (context === null || context === undefined) return null
         const result = read(context, args)
         if (typeof result === 'undefined') return null
+        if (typeof result === 'function' && !engine.allowFunctions) return unFound
         return result
       }
       let result = context
@@ -517,7 +534,7 @@ const defaultMethods = {
       // This block handles scope traversal
       if (Array.isArray(args[0]) && args[0].length === 1) {
         start++
-        const climb = +Math.abs(args[0][0])
+        const climb = +Math.abs(assertNotList(shortText(args[0][0])))
         let pos = 0
         for (let i = 0; i < climb; i++) {
           result = above[pos++]
@@ -526,10 +543,13 @@ const defaultMethods = {
             result = result[0]
             pos = 1
           }
+          // Past the top there is nothing more to find, however far the rule asks to go.
+          if (result === undefined && pos >= above.length) break
         }
       }
       // This block handles traversing the path
       for (let i = start; i < args.length; i++) {
+        if (typeof args[i] === 'object') assertKey(args[i], engine)
         if (unFound && !(result && args[i] in result && readable(result, args[i]))) return unFound
         if (result === null || result === undefined) return null
         result = read(result, args[i])
@@ -540,11 +560,15 @@ const defaultMethods = {
     },
     optimizeUnary: true,
     deterministic: (data, buildState) => {
-      if (buildState.insideIterator) {
-        if (Array.isArray(data) && Array.isArray(data[0]) && Math.abs(data[0][0]) >= 2) return false
-        return true
+      if (!buildState.insideIterator) return false
+      let path = Array.isArray(data) ? data : [data]
+      if (Array.isArray(path[0]) && path[0].length === 1) {
+        const [climb] = path[0]
+        if ((climb && typeof climb === 'object') || Math.abs(climb) >= 2) return false
+        path = path.slice(1)
       }
-      return false
+      // A path that is worked out when the rule runs could lead anywhere.
+      return path.every(key => !key || typeof key !== 'object')
     },
     compile: (data, buildState) => {
       function wrapNull (data) {
@@ -597,7 +621,7 @@ const defaultMethods = {
       selector = startLoop(runOptimizedOrFallback(selector, engine, context, above) || [], engine.options.maxArrayLength, engine)
 
       for (let i = 0; i < selector.length; i++) {
-        if (engine.truthy(runOptimizedOrFallback(mapper, engine, selector[i], [selector, context, above]))) return true
+        if (engine.truthy(runOptimizedOrFallback(mapper, engine, selector[i], [{ iterator: selector, index: i }, context, above]))) return true
       }
       return false
     }
@@ -612,7 +636,7 @@ const defaultMethods = {
       const mapper = args[1]
 
       for (let i = 0; i < selector.length; i++) {
-        if (!engine.truthy(runOptimizedOrFallback(mapper, engine, selector[i], [selector, context, above]))) return false
+        if (!engine.truthy(runOptimizedOrFallback(mapper, engine, selector[i], [{ iterator: selector, index: i }, context, above]))) return false
       }
       return true
     },
@@ -643,11 +667,12 @@ const defaultMethods = {
     }
   },
   merge: {
-    method: (args, context, above, engine) => Array.isArray(args) ? mergeArrays(args, engine.options.maxArrayLength) : [args],
+    method: (args, context, above, engine) => Array.isArray(args) ? mergeArrays(args, engine.options.maxArrayLength, engine.options.maxIterations === Infinity ? undefined : engine) : [args],
     compile: (data, buildState) => {
       const max = maxLength(buildState, 'maxArrayLength')
-      if (Array.isArray(data)) return buildState.compile`mergeArrays(${data}, ${max})`
-      return buildState.compile`mergeArrays(coerceArray(${data}), ${max})`
+      const budget = { [Compiled]: buildState.engine.options.maxIterations === Infinity ? '' : ', engine' }
+      if (Array.isArray(data)) return buildState.compile`mergeArrays(${data}, ${max}${budget})`
+      return buildState.compile`mergeArrays(coerceArray(${data}), ${max}${budget})`
     },
     [Sync]: true
   },
@@ -659,7 +684,9 @@ const defaultMethods = {
         isDeterministic(data[1], buildState.engine, {
           ...buildState,
           insideIterator: true
-        })
+        }) &&
+        // The initial value may be read from the data as well.
+        isDeterministic(data[2], buildState.engine, buildState)
       )
     },
     compile: (data, buildState) => {
@@ -679,12 +706,13 @@ const defaultMethods = {
       // The names of the temporaries have to stay unique across the whole function, now that the mapper's code may be part of it.
       buildState.temporaries = mapState.temporaries
       const verifyAccumulator = buildState.engine.options.maxDepth === Infinity ? '' : 'assertAllowedDepth'
+      const depth = verifyAccumulator ? `, ${Number(buildState.engine.options.maxDepth)}, engine` : ''
 
       // Plain synchronous code that has no use for the scopes above it goes right into the callback, instead of being called through `methods`.
       if (!(async && (mapState.asyncDetected || selector.includes('await'))) && !body.includes(', above')) {
         const call = `((context) => { ${declarations(body)}return ${body} })({ accumulator: a, current: b })`
-        if (typeof defaultValue !== 'undefined') return `${selector}.reduce((a,b) => ${verifyAccumulator}(${call}), ${verifyAccumulator}(${defaultValue}))`
-        return `${selector}.reduce((a,b) => ${verifyAccumulator}(${call}))`
+        if (typeof defaultValue !== 'undefined') return `${selector}.reduce((a,b) => ${verifyAccumulator}(${call}${depth}), ${verifyAccumulator}(${defaultValue}${depth}))`
+        return `${selector}.reduce((a,b) => ${verifyAccumulator}(${call}${depth}))`
       }
 
       mapper = processBuiltString(mapper, body, mapState)
@@ -695,28 +723,28 @@ const defaultMethods = {
         if (!isSync(mapper) || selector.includes('await')) {
           buildState.asyncDetected = true
           if (typeof defaultValue !== 'undefined') {
-            return `await asyncIterators.reduce(${selector}, (a,b) => methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray}), ${defaultValue}, ${buildState.engine.options.maxDepth})`
+            return `await asyncIterators.reduce(${selector}, (a,b) => methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray}), ${defaultValue}, ${buildState.engine.options.maxDepth}, engine)`
           }
-          return `await asyncIterators.reduce(${selector}, (a,b) => methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray}), undefined, ${buildState.engine.options.maxDepth})`
+          return `await asyncIterators.reduce(${selector}, (a,b) => methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray}), undefined, ${buildState.engine.options.maxDepth}, engine)`
         }
       }
 
       if (typeof defaultValue !== 'undefined') {
-        return `${selector}.reduce((a,b) => ${verifyAccumulator}(methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray})), ${verifyAccumulator}(${defaultValue}))`
+        return `${selector}.reduce((a,b) => ${verifyAccumulator}(methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray})${depth}), ${verifyAccumulator}(${defaultValue}${depth}))`
       }
-      return `${selector}.reduce((a,b) => ${verifyAccumulator}(methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray})))`
+      return `${selector}.reduce((a,b) => ${verifyAccumulator}(methods[${buildState.methods.length - 1}]({ accumulator: a, current: b }, ${aboveArray})${depth}))`
     },
     method: (input, context, above, engine) => {
       if (!Array.isArray(input)) throw INVALID_ARGUMENTS
       let [selector, mapper, defaultValue] = input
 
-      defaultValue = assertAllowedDepth(runOptimizedOrFallback(defaultValue, engine, context, above), engine.options.maxDepth)
+      defaultValue = assertAllowedDepth(runOptimizedOrFallback(defaultValue, engine, context, above), engine.options.maxDepth, engine)
       selector = startLoop(runOptimizedOrFallback(selector, engine, context, above) || [], engine.options.maxArrayLength, engine)
-      let func = (accumulator, current) => assertAllowedDepth(engine.run(mapper, { accumulator, current }, { above: [selector, context, above] }), engine.options.maxDepth)
+      let func = (accumulator, current) => assertAllowedDepth(engine.run(mapper, { accumulator, current }, { above: [selector, context, above] }), engine.options.maxDepth, engine)
 
       if (engine.optimizedMap.has(mapper) && typeof engine.optimizedMap.get(mapper) === 'function') {
         const optimized = engine.optimizedMap.get(mapper)
-        func = (accumulator, current) => assertAllowedDepth(optimized({ accumulator, current }, [selector, context, above]), engine.options.maxDepth)
+        func = (accumulator, current) => assertAllowedDepth(optimized({ accumulator, current }, [selector, context, above]), engine.options.maxDepth, engine)
       }
 
       if (typeof defaultValue === 'undefined') return selector.reduce(func)
@@ -728,7 +756,7 @@ const defaultMethods = {
       if (!Array.isArray(input)) throw INVALID_ARGUMENTS
       let [selector, mapper, defaultValue] = input
 
-      defaultValue = assertAllowedDepth(await engine.run(defaultValue, context, { above }), engine.options.maxDepth)
+      defaultValue = assertAllowedDepth(await engine.run(defaultValue, context, { above }), engine.options.maxDepth, engine)
       selector = startLoop((await engine.run(selector, context, { above })) || [], engine.options.maxArrayLength, engine)
       return asyncIterators.reduce(
         selector,
@@ -745,7 +773,8 @@ const defaultMethods = {
           )
         },
         defaultValue,
-        engine.options.maxDepth
+        engine.options.maxDepth,
+        engine
       )
     },
     lazy: true
@@ -758,13 +787,18 @@ const defaultMethods = {
     method: (arr, context, above, engine) => {
       const max = engine.options.maxStringLength
       if (typeof arr === 'string') return assertString(arr, max)
+      // Nothing joins to nothing, as it does inside a list.
+      if (arr === null || arr === undefined) return ''
       if (!Array.isArray(arr)) return assertString(arr.toString(), max)
+      // The list may come from the data rather than be written into the rule, and a loop can ask many times over. The
+      // handful of arguments that are written out are not worth counting.
+      if (arr.length > 64) engine.charge(arr.length)
       let res = ''
       for (let i = 0; i < arr.length; i++) {
         if (arr[i] === null || arr[i] === undefined) continue
-        res += arr[i]
+        res += typeof arr[i] === 'object' ? joinList(arr[i], engine) : arr[i]
       }
-      return assertString(res, max)
+      return chargeString(res, max, engine)
     },
     deterministic: true,
     optimizeUnary: true,
@@ -778,13 +812,23 @@ const defaultMethods = {
         // Like the interpreter, nulls are left out rather than written as "null".
         if (item === null) continue
         // Literals can't be null; anything else is only known when it runs.
-        if (typeof item !== 'object' || Array.isArray(item)) res = buildState.compile`${res} + ${item}`
+        if (typeof item !== 'object') res = buildState.compile`${res} + ${item}`
+        // A list is charged for as it is written out (see joinList). Strings, the usual case, are just added.
+        else if (buildState.engine.options.maxIterations !== Infinity) res = buildState.compile`${res} + ((prev = ${item}) == null ? '' : typeof prev === 'object' ? joinList(prev, engine) : prev)`
+        else if (Array.isArray(item)) res = buildState.compile`${res} + ${item}`
         else res = buildState.compile`${res} + ((prev = ${item}) == null ? '' : prev)`
       }
-      return buildState.compile`assertString(${res}, ${maxLength(buildState, 'maxStringLength')})`
+      const max = maxLength(buildState, 'maxStringLength')
+      if (buildState.engine.options.maxIterations !== Infinity) return buildState.compile`chargeString(${res}, ${max}, engine)`
+      return buildState.compile`assertString(${res}, ${max})`
     }
   },
-  keys: ([obj]) => typeof obj === 'object' ? Object.keys(obj) : [],
+  keys: ([obj], context, above, engine) => {
+    if (typeof obj !== 'object') return []
+    const result = Object.keys(obj)
+    if (result.length > 64) engine.charge(result.length)
+    return result
+  },
   pipe: {
     lazy: true,
     [Sync]: (data, buildState) => isSyncDeep(data, buildState.engine, buildState),
@@ -792,21 +836,24 @@ const defaultMethods = {
       if (!Array.isArray(args)) throw new Error('Data for pipe must be an array')
       let answer = engine.run(args[0], context, { above: [args, context, above] })
       for (let i = 1; i < args.length; i++) answer = engine.run(args[i], answer, { above: [args, context, above] })
-      return answer
+      return assertResult(answer, engine.options.maxDepth + 1, engine)
     },
     asyncMethod: async (args, context, above, engine) => {
       if (!Array.isArray(args)) throw new Error('Data for pipe must be an array')
       let answer = await engine.run(args[0], context, { above: [args, context, above] })
       for (let i = 1; i < args.length; i++) answer = await engine.run(args[i], answer, { above: [args, context, above] })
-      return answer
+      return assertResult(answer, engine.options.maxDepth + 1, engine)
     },
     compile: (args, buildState) => {
+      // The method is what rejects anything else.
+      if (!Array.isArray(args) || !args.length) return false
       let res = buildState.compile`${args[0]}`
       for (let i = 1; i < args.length; i++) res = buildState.compile`${build(args[i], { ...buildState, extraArguments: 'above', avoidInlineAsync: true })}(${res}, [null, context, above])`
-      return res
+      return checkedCode(res, buildState)
     },
     deterministic: (data, buildState) => {
-      if (!Array.isArray(data)) return false
+      // An empty pipe is left to the method: there is no value to write into the code.
+      if (!Array.isArray(data) || !data.length) return false
       data = [...data]
       const first = data.shift()
       return isDeterministic(first, buildState.engine, buildState) && isDeterministic(data, buildState.engine, { ...buildState, insideIterator: true })
@@ -816,6 +863,7 @@ const defaultMethods = {
     lazy: true,
     [Sync]: (data, buildState) => isSyncDeep(Object.values(data[Object.keys(data)[0]]), buildState.engine, buildState),
     method: (object, context, above, engine) => {
+      assertKeyCount(object)
       const result = Object.keys(object).reduce((accumulator, key) => {
         const item = object[key]
         Object.defineProperty(accumulator, key, {
@@ -824,7 +872,7 @@ const defaultMethods = {
         })
         return accumulator
       }, {})
-      return result
+      return chargeObject(result, engine)
     },
     deterministic: (data, buildState) => {
       if (data && typeof data === 'object') {
@@ -838,20 +886,23 @@ const defaultMethods = {
       // what's nice about this is that I don't have to worry about whether it's async or not, the lower entries take care of that ;)
       // however, this is not engineered support yields, I will have to make a note of that & possibly support it at a later point.
       if (data && typeof data === 'object') {
+        assertKeyCount(data)
         const result = `({ ${Object.keys(data)
           .reduce((accumulator, key) => {
             accumulator.push(
               // @ts-ignore Never[] is not accurate
-              `${JSON.stringify(key)}: ${buildString(data[key], buildState)}`
+              // Written plainly, `__proto__` would set the object's prototype rather than a key.
+              `${key === '__proto__' ? '["__proto__"]' : JSON.stringify(key)}: ${buildString(data[key], buildState)}`
             )
             return accumulator
           }, [])
           .join(',')} })`
-        return result
+        return buildState.engine.options.maxIterations === Infinity ? result : `chargeObject(${result}, engine)`
       }
       throw INVALID_ARGUMENTS
     },
     asyncMethod: async (object, context, above, engine) => {
+      assertKeyCount(object)
       const result = await asyncIterators.reduce(
         Object.keys(object),
         async (accumulator, key) => {
@@ -865,7 +916,7 @@ const defaultMethods = {
         {},
         Infinity
       )
-      return result
+      return chargeObject(result, engine)
     }
   }
 }
@@ -899,6 +950,27 @@ function declarations (body) {
   return `${body.includes('prev') ? 'let prev; ' : ''}${temporaries.length ? `let ${temporaries.join(', ')}; ` : ''}`
 }
 
+/**
+ * `eachKey` builds no more keys than this. A rule can hand the object around and test it over and over, and each test
+ * lists all of its keys again.
+ */
+function assertKeyCount (object) {
+  // eslint-disable-next-line no-throw-literal
+  if (object && Object.keys(object).length > 1000) throw { type: 'Exceeded Allowed Length' }
+}
+
+/** The number of keys, charging for a large object: counting them takes as long as there are keys. */
+function countKeys (object, engine) {
+  const count = Object.keys(object).length
+  if (count > 64) engine.charge(count)
+  return count
+}
+
+/** Whether comparing strings needs to go through a check, for the budget or for `maxStringLength`. */
+function comparisonsAreLimited ({ options }) {
+  return options.maxIterations !== Infinity || options.maxStringLength !== Infinity
+}
+
 function createComparator (name, func) {
   const opStr = { [Compiled]: name }
   const strict = name.length === 3
@@ -909,7 +981,10 @@ function createComparator (name, func) {
       if (args.length === 2) {
         const a = runOptimizedOrFallback(args[0], engine, context, above)
         const b = runOptimizedOrFallback(args[1], engine, context, above)
-        if (strict || ((typeof a === 'string' || a === null) && (typeof b === 'string' || b === null))) return func(a, b)
+        if (strict || ((typeof a === 'string' || a === null) && (typeof b === 'string' || b === null))) {
+          chargeText(a, b, engine)
+          return func(a, b)
+        }
         if (Number.isNaN(+precoerceNumber(a))) throw NaN
         if (Number.isNaN(+precoerceNumber(b)) && a !== null) throw NaN
         return func(+a, +b)
@@ -917,7 +992,10 @@ function createComparator (name, func) {
       let prev = runOptimizedOrFallback(args[0], engine, context, above)
       for (let i = 1; i < args.length; i++) {
         const current = runOptimizedOrFallback(args[i], engine, context, above)
-        if (strict || ((typeof current === 'string' || current === null) && (typeof prev === 'string' || prev === null))) if (!func(prev, current)) return false
+        if (strict || ((typeof current === 'string' || current === null) && (typeof prev === 'string' || prev === null))) {
+          chargeText(prev, current, engine)
+          if (!func(prev, current)) return false
+        }
         if (Number.isNaN(+precoerceNumber(current)) && prev !== null) throw NaN
         if (i === 1 && Number.isNaN(+precoerceNumber(prev))) throw NaN
         if (!func(+prev, +current)) return false
@@ -930,7 +1008,10 @@ function createComparator (name, func) {
       if (args.length === 2) {
         const a = await runOptimizedOrFallback(args[0], engine, context, above)
         const b = await runOptimizedOrFallback(args[1], engine, context, above)
-        if (strict || ((typeof a === 'string' || a === null) && (typeof b === 'string' || b === null))) return func(a, b)
+        if (strict || ((typeof a === 'string' || a === null) && (typeof b === 'string' || b === null))) {
+          chargeText(a, b, engine)
+          return func(a, b)
+        }
         if (Number.isNaN(+precoerceNumber(a))) throw NaN
         if (Number.isNaN(+precoerceNumber(b)) && a !== null) throw NaN
         return func(+a, +b)
@@ -938,7 +1019,10 @@ function createComparator (name, func) {
       let prev = await runOptimizedOrFallback(args[0], engine, context, above)
       for (let i = 1; i < args.length; i++) {
         const current = await runOptimizedOrFallback(args[i], engine, context, above)
-        if (strict || ((typeof current === 'string' || current === null) && (typeof prev === 'string' || prev === null))) if (!func(prev, current)) return false
+        if (strict || ((typeof current === 'string' || current === null) && (typeof prev === 'string' || prev === null))) {
+          chargeText(prev, current, engine)
+          if (!func(prev, current)) return false
+        }
         if (Number.isNaN(+precoerceNumber(current)) && prev !== null) throw NaN
         if (i === 1 && Number.isNaN(+precoerceNumber(prev))) throw NaN
         if (!func(+prev, +current)) return false
@@ -951,6 +1035,13 @@ function createComparator (name, func) {
       if (data.length < 2) return false
       // The strict operators compare the values as they are; there is nothing to check.
       if (strict) {
+        // With a budget, long strings are charged for, which takes a call. (`===` or `!==`.)
+        if (comparisonsAreLimited(buildState.engine)) {
+          const call = { [Compiled]: name === '===' ? 'strictEqual' : 'strictNotEqual' }
+          let res = buildState.compile`${call}((prev = ${data[0]}), (prev = ${data[1]}), engine)`
+          for (let i = 2; i < data.length; i++) res = buildState.compile`(${res} && ${call}(prev, (prev = ${data[i]}), engine))`
+          return res
+        }
         // Each operand is parenthesized: some compile to a bare ternary, which `===` would otherwise bind to only partly.
         if (data.length === 2) return buildState.compile`((${data[0]}) ${opStr} (${data[1]}))`
         let res = buildState.compile`((prev = ${data[0]}) ${opStr} (prev = ${data[1]}))`
@@ -958,12 +1049,12 @@ function createComparator (name, func) {
         return res
       }
       // The left operand is passed first, so that it is read before the right operand's code can reassign `prev`.
-      if (data.length === 2) return buildState.compile`((prev = ${data[0]}) ${opStr} checkOperands(prev, ${data[1]}))`
+      if (data.length === 2) return buildState.compile`((prev = ${data[0]}) ${opStr} checkOperands(prev, ${data[1]}, engine))`
       // A chain such as `a < b < c`. Every operand gets a temporary of its own, so that no operand's code can overwrite another's.
       const operator = chainOperators.indexOf(name)
       const names = data.map(() => ({ [Compiled]: temporary(buildState) }))
-      let res = buildState.compile`(${names[0]} = ${data[0]}, ${names[1]} = ${data[1]}, chainLink(${{ [Compiled]: String(operator) }}, ${names[0]}, ${names[1]}, true)`
-      for (let i = 2; i < data.length; i++) res = buildState.compile`${res} && (${names[i]} = ${data[i]}, chainLink(${{ [Compiled]: String(operator) }}, ${names[i - 1]}, ${names[i]}, false))`
+      let res = buildState.compile`(${names[0]} = ${data[0]}, ${names[1]} = ${data[1]}, chainLink(${{ [Compiled]: String(operator) }}, ${names[0]}, ${names[1]}, true, engine)`
+      for (let i = 2; i < data.length; i++) res = buildState.compile`${res} && (${names[i]} = ${data[i]}, chainLink(${{ [Compiled]: String(operator) }}, ${names[i - 1]}, ${names[i]}, false, engine))`
       return buildState.compile`${res})`
     },
     [OriginalImpl]: true,
@@ -973,8 +1064,35 @@ function createComparator (name, func) {
   }
 }
 
+/**
+ * `map` returns a `T[]`, and `T` may itself be a list or a record, so its result is allowed one level more than
+ * `maxDepth`: the limit applies to each `T`. The other iterators need no check: `filter` only hands back items that it
+ * was given, so it cannot make anything deeper.
+ */
+function assertResultDepth (name, result, engine) {
+  return name === 'map' ? assertResult(result, engine.options.maxDepth + 1, engine) : result
+}
+
+/** Code for a result of `map` or `pipe`, checked if there is any limit to check it against. */
+function checkedCode (code, buildState) {
+  const { maxDepth, maxIterations } = buildState.engine.options
+  if (maxDepth === Infinity && maxIterations === Infinity) return code
+  return buildState.compile`assertResult(${code}, ${{ [Compiled]: String(Number(maxDepth) + 1) }}, engine)`
+}
+
+/**
+ * Adds the check of a `map` result to the code that it compiles to.
+ */
+function checkedResult (name, compileLoop) {
+  if (name !== 'map') return compileLoop
+  return (data, buildState) => {
+    const code = compileLoop(data, buildState)
+    return code && checkedCode(code, buildState)
+  }
+}
+
 function createArrayIterativeMethod (name, useTruthy = false) {
-  return {
+  const method = {
     deterministic: (data, buildState) => {
       return (
         isDeterministic(data[0], buildState.engine, buildState) &&
@@ -992,26 +1110,28 @@ function createArrayIterativeMethod (name, useTruthy = false) {
 
       selector = runOptimizedOrFallback(selector, engine, context, above) || []
       if (!Array.isArray(selector)) selector = []
-      return startLoop(selector, engine.options.maxArrayLength, engine)[name]((i, index) => {
+      const result = startLoop(selector, engine.options.maxArrayLength, engine)[name]((i, index) => {
         if (!mapper || typeof mapper !== 'object') return useTruthy ? engine.truthy(mapper) : mapper
         const result = runOptimizedOrFallback(mapper, engine, i, [{ iterator: selector, index }, context, above])
         return useTruthy ? engine.truthy(result) : result
       })
+      return assertResultDepth(name, result, engine)
     },
     asyncMethod: async (input, context, above, engine) => {
       if (!Array.isArray(input)) throw INVALID_ARGUMENTS
       let [selector, mapper] = input
       selector = (await engine.run(selector, context, { above })) || []
       if (!Array.isArray(selector)) selector = []
-      return asyncIterators[name](startLoop(selector, engine.options.maxArrayLength, engine), async (i, index) => {
+      const result = await asyncIterators[name](startLoop(selector, engine.options.maxArrayLength, engine), async (i, index) => {
         if (!mapper || typeof mapper !== 'object') return useTruthy ? engine.truthy(mapper) : mapper
         const result = await engine.run(mapper, i, {
           above: [{ iterator: selector, index }, context, above]
         })
         return useTruthy ? engine.truthy(result) : result
       })
+      return assertResultDepth(name, result, engine)
     },
-    compile: (data, buildState) => {
+    compile: checkedResult(name, (data, buildState) => {
       if (!Array.isArray(data)) throw INVALID_ARGUMENTS
       const { async } = buildState
       const [selector, mapper] = data
@@ -1050,9 +1170,11 @@ function createArrayIterativeMethod (name, useTruthy = false) {
       }
 
       return buildState.compile`${loopOver(buildState.compile`(Array.isArray(prev = ${selector}) ? prev : [])`, buildState)}[${name}]((i, x, z) => ${useTruthyMethod}(${method}(i, x, ${aboveArray})))`
-    },
+    }),
     lazy: true
   }
+
+  return method
 }
 
 defaultMethods.every = defaultMethods.all
@@ -1201,7 +1323,27 @@ defaultMethods['+'].compile = function (data, buildState) {
     return `precoerceNumber(${data.map(i => numberCoercion(i, buildState)).join(' + ')})`
   }
   if (typeof data === 'string' || typeof data === 'number' || typeof data === 'boolean') return `precoerceNumber(+${buildString(data, buildState)})`
-  return buildState.compile`(Array.isArray(prev = ${data}) ? prev.reduce((a,b) => (+a)+(+precoerceNumber(b)), 0) : precoerceNumber(+prev))`
+  if (buildState.engine.options.maxIterations !== Infinity) return buildState.compile`(Array.isArray(prev = ${data}) ? addAll(prev, engine) : precoerceNumber(+precoerceNumber(prev)))`
+  return buildState.compile`(Array.isArray(prev = ${data}) ? prev.reduce((a,b) => (+a)+(+precoerceNumber(b)), 0) : precoerceNumber(+precoerceNumber(prev)))`
+}
+
+/** Code for a list that an operator is about to work through, charged for if there is a limit. */
+function charged (code, buildState) {
+  return buildState.engine.options.maxIterations === Infinity ? code : `chargeList(${code}, engine)`
+}
+
+// Like `substr` below, these are given `engine` without `above`.
+for (const name of ['max', 'min', 'keys']) {
+  // @ts-ignore Allow custom attribute
+  defaultMethods[name].compile = function (data, buildState) {
+    return buildState.compile`engine.methods[${name}](coerceArray(${data}), null, null, engine)`
+  }
+}
+
+// Passes `engine` without `above`, which would stop the code around it from being inlined.
+// @ts-ignore Allow custom attribute
+defaultMethods.substr.compile = function (data, buildState) {
+  return buildState.compile`engine.methods.substr(coerceArray(${data}), null, null, engine)`
 }
 
 // @ts-ignore Allow custom attribute
@@ -1212,7 +1354,7 @@ defaultMethods['%'].compile = function (data, buildState) {
     if (data.length < 2) throw INVALID_ARGUMENTS
     return `precoerceNumber(${data.map(i => numberCoercion(i, buildState)).join(' % ')})`
   }
-  return `assertSize(${buildString(data, buildState)}, 2).reduce((a,b) => (+precoerceNumber(a))%(+precoerceNumber(b)))`
+  return `${charged(`assertSize(${buildString(data, buildState)}, 2)`, buildState)}.reduce((a,b) => (+precoerceNumber(a))%(+precoerceNumber(b)))`
 }
 
 // @ts-ignore Allow custom attribute
@@ -1232,7 +1374,9 @@ defaultMethods.in.compile = function (data, buildState) {
     buildState.values.push(new Set(list))
     return buildState.compile`${{ [Compiled]: `values[${buildState.values.length - 1}].has` }}(${data[0]})`
   }
-  return buildState.compile`(${data[1]} || []).includes(${data[0]})`
+  // A list or text that is written into the rule costs nothing: its size is the rule's.
+  if (comparisonsAreLimited(buildState.engine) && data[1] && typeof data[1] === 'object') return buildState.compile`containsWithin(${data[1]}, ${data[0]}, engine)`
+  return buildState.compile`contains(${data[1]}, ${data[0]})`
 }
 
 // @ts-ignore Allow custom attribute
@@ -1244,7 +1388,7 @@ defaultMethods['-'].compile = function (data, buildState) {
     return `${data.length === 1 ? '-' : ''}precoerceNumber(${data.map(i => numberCoercion(i, buildState)).join(' - ')})`
   }
   if (typeof data === 'string' || typeof data === 'number') return `(-${buildString(data, buildState)})`
-  return buildState.compile`(Array.isArray(prev = ${data}) ? prev.length === 1 ? -precoerceNumber(prev[0]) : assertSize(prev, 1).reduce((a,b) => (+precoerceNumber(a))-(+precoerceNumber(b))) : -precoerceNumber(+prev))`
+  return buildState.compile`(Array.isArray(prev = ${data}) ? prev.length === 1 ? -precoerceNumber(prev[0]) : ${{ [Compiled]: charged('assertSize(prev, 1)', buildState) }}.reduce((a,b) => (+precoerceNumber(a))-(+precoerceNumber(b))) : -precoerceNumber(+precoerceNumber(prev)))`
 }
 // @ts-ignore Allow custom attribute
 defaultMethods['/'].compile = function (data, buildState) {
@@ -1260,7 +1404,7 @@ defaultMethods['/'].compile = function (data, buildState) {
       return res
     }).join(' / ')})`
   }
-  return `assertSize(prev = ${buildString(data, buildState)}, 1) && prev.length === 1 ? 1 / precoerceNumber(prev[0] || NaN) : prev.reduce((a,b) => (+precoerceNumber(a))/(+precoerceNumber(b || NaN)))`
+  return `assertSize(prev = ${buildString(data, buildState)}, 1) && prev.length === 1 ? 1 / precoerceNumber(prev[0] || NaN) : ${charged('prev', buildState)}.reduce((a,b) => (+precoerceNumber(a))/(+precoerceNumber(b || NaN)))`
 }
 // @ts-ignore Allow custom attribute
 defaultMethods['*'].compile = function (data, buildState) {
@@ -1270,7 +1414,7 @@ defaultMethods['*'].compile = function (data, buildState) {
     if (data.length === 0) return '1'
     return `precoerceNumber(${data.map(i => numberCoercion(i, buildState)).join(' * ')})`
   }
-  return `(${buildString(data, buildState)}).reduce((a,b) => (+precoerceNumber(a))*(+precoerceNumber(b)), 1)`
+  return `${charged(`(${buildString(data, buildState)})`, buildState)}.reduce((a,b) => (+precoerceNumber(a))*(+precoerceNumber(b)), 1)`
 }
 
 // @ts-ignore Allow custom attribute

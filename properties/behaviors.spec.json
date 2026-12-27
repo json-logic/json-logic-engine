@@ -1,0 +1,143 @@
+[
+  {
+    "name": "if and ?: treat every value the same way as !!",
+    "data": { "x": { "$oneOf": [0, 1, -1, "", "0", "a", null, true, false, [], [0], {}, { "k": 0 }] } },
+    "rule": { "if": [{ "val": "x" }, "yes", "no"] },
+    "equals": { "?:": [{ "!!": [{ "val": "x" }] }, "yes", "no"] },
+    "snapshot": 13
+  },
+  {
+    "name": "or hands back the first truthy operand",
+    "define": { "value": { "$oneOf": [0, 1, "", "a", null, true, false, [], [0]] } },
+    "data": { "a": { "$ref": "value" }, "b": { "$ref": "value" } },
+    "rule": { "or": [{ "val": "a" }, { "val": "b" }] },
+    "equals": { "if": [{ "val": "a" }, { "val": "a" }, { "val": "b" }] }
+  },
+  {
+    "name": "and hands back the first falsy operand",
+    "define": { "value": { "$oneOf": [0, 1, "", "a", null, true, false, [], [0]] } },
+    "data": { "a": { "$ref": "value" }, "b": { "$ref": "value" } },
+    "rule": { "and": [{ "val": "a" }, { "val": "b" }] },
+    "equals": { "if": [{ "val": "a" }, { "val": "b" }, { "val": "a" }] }
+  },
+  {
+    "name": "?? only skips null",
+    "define": { "value": { "$oneOf": [null, 0, "", false, 1, "a"] } },
+    "data": { "a": { "$ref": "value" }, "b": { "$ref": "value" } },
+    "rule": { "??": [{ "val": "a" }, { "val": "b" }] },
+    "holds": { "same": [{ "val": "result" }, { "if": [{ "===": [{ "val": ["data", "a"] }, null] }, { "val": ["data", "b"] }, { "val": ["data", "a"] }] }] }
+  },
+  {
+    "name": "loose equality between types, and != as its opposite",
+    "define": { "value": { "$oneOf": [0, 1, "0", "1", "", "a", null, true, false] } },
+    "data": { "a": { "$ref": "value" }, "b": { "$ref": "value" } },
+    "rule": { "!=": [{ "val": "a" }, { "val": "b" }] },
+    "equals": { "!": [{ "==": [{ "val": "a" }, { "val": "b" }] }] },
+    "snapshot": 25
+  },
+  {
+    "name": "a chained comparison is both of its halves",
+    "data": { "low": { "$int": [-3, 3] }, "x": { "$int": [-3, 3] }, "high": { "$int": [-3, 3] } },
+    "rule": { "<": [{ "val": "low" }, { "val": "x" }, { "val": "high" }] },
+    "equals": { "and": [{ "<": [{ "val": "low" }, { "val": "x" }] }, { "<": [{ "val": "x" }, { "val": "high" }] }] }
+  },
+  {
+    "name": "arithmetic on values that are not numbers",
+    "define": { "value": { "$oneOf": [0, 2, -3, "4", "", "a", null, true, false, [], [1]] } },
+    "data": { "a": { "$ref": "value" }, "b": { "$ref": "value" } },
+    "rule": { "$oneOf": [
+      { "+": [{ "val": "a" }, { "val": "b" }] },
+      { "-": [{ "val": "a" }, { "val": "b" }] },
+      { "*": [{ "val": "a" }, { "val": "b" }] },
+      { "/": [{ "val": "a" }, { "val": "b" }] },
+      { "%": [{ "val": "a" }, { "val": "b" }] },
+      { "-": [{ "val": "a" }] },
+      { "+": { "val": "a" } }
+    ] },
+    "runs": 1000,
+    "snapshot": 60
+  },
+  {
+    "name": "something passes filter exactly when some does",
+    "let": { "test": { "$oneOf": [{ ">": [{ "val": [] }, 0] }, { "===": [{ "val": [] }, 1] }, true, false] } },
+    "data": { "list": { "$list": [{ "$int": [-2, 2] }, 0, 4] } },
+    "rule": { "!!": [{ "filter": [{ "val": "list" }, { "$get": "test" }] }] },
+    "equals": { "some": [{ "val": "list" }, { "$get": "test" }] }
+  },
+  {
+    "name": "all is false for an empty list",
+    "data": { "list": { "$list": [{ "$int": [-2, 2] }, 0, 3] } },
+    "rule": { "all": [{ "val": "list" }, { ">": [{ "val": [] }, 0] }] },
+    "equals": { "and": [{ "!!": [{ "val": "list" }] }, { "none": [{ "val": "list" }, { "<=": [{ "val": [] }, 0] }] }] }
+  },
+  {
+    "name": "map keeps the length, and can read the list and the data above it",
+    "data": { "add": { "$int": [-3, 3] }, "list": { "$list": [{ "$int": [-3, 3] }, 0, 4] } },
+    "rule": { "map": [{ "val": "list" }, { "+": [{ "val": [] }, { "val": [[2], "add"] }, { "val": [[1], "index"] }] }] },
+    "holds": { "===": [{ "length": { "val": "result" } }, { "length": { "val": ["data", "list"] } }] }
+  },
+  {
+    "name": "merge flattens one level",
+    "define": { "item": { "$oneOf": [1, "a", null, [], [1, 2], [[3]]] } },
+    "data": { "a": { "$ref": "item" }, "b": { "$ref": "item" } },
+    "options": { "maxDepth": 3 },
+    "rule": { "merge": [{ "val": "a" }, { "val": "b" }] }
+  },
+  {
+    "name": "var and val read the same nested value",
+    "data": { "object": { "$oneOf": [{}, { "k": 0 }, { "k": null }, { "k": "a" }, null, 1] } },
+    "rule": { "var": "object.k" },
+    "equals": { "val": ["object", "k"] }
+  },
+  {
+    "name": "missing and missing_some",
+    "data": { "$oneOf": [{}, { "a": 1 }, { "b": null }, { "a": 1, "b": 2 }, { "a": 0, "c": "" }, { "a": 1, "b": 2, "c": 3 }] },
+    "rule": { "$oneOf": [
+      { "missing": ["a", "b", "c"] },
+      { "missing_some": [1, ["a", "b", "c"]] },
+      { "missing_some": [2, ["a", "b", "c"]] }
+    ] },
+    "snapshot": 18
+  },
+  {
+    "name": "substr",
+    "data": { "text": { "$string": ["abc", 4] }, "from": { "$int": [-5, 5] }, "count": { "$int": [-5, 5] } },
+    "rule": { "$oneOf": [
+      { "substr": [{ "val": "text" }, { "val": "from" }] },
+      { "substr": [{ "val": "text" }, { "val": "from" }, { "val": "count" }] }
+    ] },
+    "snapshot": 30
+  },
+  {
+    "name": "in finds text in text",
+    "data": { "needle": { "$string": ["ab", 2] }, "text": { "$string": ["ab", 4] } },
+    "rule": { "in": [{ "val": "needle" }, { "val": "text" }] },
+    "snapshot": 20
+  },
+  {
+    "name": "pipe hands each result to the next step",
+    "data": { "list": { "$list": [{ "$int": [-5, 5] }, 1, 4] } },
+    "rule": { "pipe": [{ "val": "list" }, { "map": [{ "val": [] }, { "*": [{ "val": [] }, 2] }] }, { "max": { "val": [] } }] },
+    "equals": { "*": [{ "max": { "val": "list" } }, 2] }
+  },
+  {
+    "name": "eachKey evaluates each of its values",
+    "data": { "a": { "$int": [-5, 5] }, "b": { "$string": ["xy", 2] } },
+    "rule": { "eachKey": { "double": { "*": [{ "val": "a" }, 2] }, "text": { "cat": [{ "val": "b" }, "!"] }, "__proto__": { "val": "a" } } }
+  },
+  {
+    "name": "cat stops at maxStringLength",
+    "options": { "maxStringLength": 6 },
+    "data": { "a": { "$string": ["x", 6] }, "b": { "$string": ["y", 6] } },
+    "rule": { "cat": [{ "val": "a" }, { "val": "b" }] },
+    "holds": { "===": [
+      { "val": "error" },
+      { "if": [{ ">": [{ "+": [{ "length": { "val": ["data", "a"] } }, { "length": { "val": ["data", "b"] } }] }, 6] }, "Exceeded Allowed Length", null] }
+    ] }
+  },
+  {
+    "name": "a reduce cannot nest its accumulator by default",
+    "data": { "list": { "$list": [{ "$int": [0, 3] }, 0, 3] } },
+    "rule": { "reduce": [{ "val": "list" }, { "merge": [[{ "val": "accumulator" }], { "val": "current" }] }, []] }
+  }
+]

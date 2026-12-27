@@ -11,8 +11,8 @@ import {
 import asyncIterators from './async_iterators.js'
 import { coerceArray } from './utilities/coerceArray.js'
 import { countArguments } from './utilities/countArguments.js'
-import { precoerceNumber, toNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth } from './utilities/downgrade.js'
-import { assertList, assertString, mergeArrays, startLoop } from './utilities/limits.js'
+import { precoerceNumber, toNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth, contains, addAll, chargeList, containsWithin, assertResult, chargeObject, shortText, errorType, strictEqual, strictNotEqual } from './utilities/downgrade.js'
+import { assertList, assertString, chargeString, mergeArrays, startLoop, joinList } from './utilities/limits.js'
 
 /**
  * Provides a simple way to compile logic into a function that can be run.
@@ -182,6 +182,21 @@ function evaluator (engine) {
 }
 
 /**
+ * Whether an error met while preparing a rule belongs to the part of the rule that caused it, and so is only raised if
+ * that part runs: it may be in a branch that is never taken. A misspelled operator is reported straight away, and a spent
+ * budget is about the work being done now, not about the rule.
+ * @param {any} error
+ */
+export function isDeferrable (error) {
+  return !error || (error.type !== 'Unknown Operator' && error.type !== 'Exceeded Allowed Iterations')
+}
+
+/** What generated code does where preparing the rule ran into an error. */
+function rethrow (error) {
+  throw error
+}
+
+/**
  * Builds the string for the function that will be evaluated.
  * @param {*} method
  * @param {BuildState} buildState
@@ -200,6 +215,12 @@ function buildString (method, buildState = {}) {
     if (isPrimitive(value, preserveObject)) return value === 0 && 1 / value < 0 ? '-0' : JSON.stringify(value)
     values.push(value)
     return `values[${values.length - 1}]`
+  }
+
+  function defer (error) {
+    if (!isDeferrable(error)) throw error
+    values.push(error)
+    return `rethrow(values[${values.length - 1}])`
   }
 
   if (Array.isArray(method)) {
@@ -231,27 +252,36 @@ function buildString (method, buildState = {}) {
       throw { type: 'Unknown Operator', key: func }
     }
 
-    if (
-      !buildState.engine.disableInline &&
-      engine.methods[func] &&
-      isDeterministic(method, engine, buildState)
-    ) {
-      if (isDeepSync(method, engine)) {
-        return pushValue((engine.fallback || engine).run(method), true)
-      } else if (!buildState.avoidInlineAsync) {
-        processing.push(unhandledSafe(evaluator(engine).run(method).then((i) => pushValue(i))))
-        return placeholder(processing.length - 1)
-      } else {
-        buildState.asyncDetected = true
-        return `(await ${pushValue(unhandledSafe(evaluator(engine).run(method)))})`
+    try {
+      if (
+        !buildState.engine.disableInline &&
+        engine.methods[func] &&
+        isDeterministic(method, engine, buildState)
+      ) {
+        if (isDeepSync(method, engine)) {
+          return pushValue((engine.fallback || engine).run(method), true)
+        } else if (!buildState.avoidInlineAsync) {
+          processing.push(unhandledSafe(evaluator(engine).run(method).then(pushValue, defer)))
+          return placeholder(processing.length - 1)
+        } else {
+          buildState.asyncDetected = true
+          return `(await ${pushValue(unhandledSafe(evaluator(engine).run(method)))})`
+        }
       }
+    } catch (error) {
+      return defer(error)
     }
 
     let lower = method[func]
     if ((!lower || typeof lower !== 'object') && (!engine.methods[func].lazy)) lower = [lower]
 
     if (engine.methods[func] && engine.methods[func].compile) {
-      let str = engine.methods[func].compile(lower, buildState)
+      let str
+      try {
+        str = engine.methods[func].compile(lower, buildState)
+      } catch (error) {
+        return defer(error)
+      }
       if (str[Compiled]) str = str[Compiled]
 
       if ((str || '').startsWith('await')) buildState.asyncDetected = true
@@ -358,7 +388,7 @@ function takeBudgetRequest (buildState) {
 }
 
 // The names that the generated code may refer to; see processBuiltString.
-const SCOPE_NAMES = ['values', 'methods', 'notTraversed', 'asyncIterators', 'engine', 'above', 'coerceArray', 'precoerceNumber', 'toNumber', 'assertSize', 'compareCheck', 'checkOperands', 'chainLink', 'assertAllowedDepth', 'assertList', 'assertString', 'mergeArrays', 'startLoop']
+const SCOPE_NAMES = ['values', 'methods', 'notTraversed', 'asyncIterators', 'engine', 'above', 'coerceArray', 'precoerceNumber', 'toNumber', 'assertSize', 'compareCheck', 'checkOperands', 'chainLink', 'assertAllowedDepth', 'assertList', 'assertString', 'chargeString', 'mergeArrays', 'startLoop', 'joinList', 'contains', 'addAll', 'chargeList', 'containsWithin', 'assertResult', 'chargeObject', 'shortText', 'errorType', 'strictEqual', 'strictNotEqual', 'rethrow']
 const LITERAL = /^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|"(?:[^"\\]|\\.)*")$/
 const VALUE_REFERENCE = /^values\[(\d+)\]$/
 
@@ -405,10 +435,10 @@ function processBuiltString (method, str, buildState, budget = false) {
 
   // Only the helpers that the code refers to are declared (a name that merely appears inside a string is harmless);
   // compiling the source dominates the cost of building, and the full list was about half of the text of a small rule.
-  const scope = { values, methods, notTraversed, asyncIterators, engine, above, coerceArray, precoerceNumber, toNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth, assertList, assertString, mergeArrays, startLoop }
+  const scope = { values, methods, notTraversed, asyncIterators, engine, above, coerceArray, precoerceNumber, toNumber, assertSize, compareCheck, checkOperands, chainLink, assertAllowedDepth, assertList, assertString, chargeString, mergeArrays, startLoop, joinList, contains, addAll, chargeList, containsWithin, assertResult, chargeObject, shortText, errorType, strictEqual, strictNotEqual, rethrow }
   // Code that neither loops nor calls an operator cannot charge, so it needs no budget. (A rule whose own strings contain
   // these names is only treated as if it might.) Code that has to wait is given a runtime of its own instead.
-  const budgeted = budget && !buildState.asyncDetected && /startLoop|methods|notTraversed/.test(str)
+  const budgeted = budget && !buildState.asyncDetected && /startLoop|chargeString|joinList|mergeArrays|addAll|chargeList|containsWithin|assertResult|chargeObject|methods|notTraversed/.test(str)
   const used = SCOPE_NAMES.filter((name) => str.includes(name) || (budgeted && name === 'engine'))
   // Temporaries that the compilers asked for by name (see the comparison operators) are declared next to `prev`.
   const temporaries = [...new Set(str.match(/\b_t\d+\b/g) || [])]

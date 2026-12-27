@@ -1,0 +1,40 @@
+[
+  {
+    "name": "random operators over random lists",
+    "define": {
+      "list": { "$oneOf": [
+        { "val": "list" },
+        { "$list": [{ "$ref": "any" }, 0, 3] },
+        { "map": [{ "$ref": "list" }, { "$ref": "any" }] },
+        { "filter": [{ "$ref": "list" }, { "$ref": "any" }] },
+        { "merge": { "$list": [{ "$ref": "any" }, 0, 3] } }
+      ] },
+      "any": { "$oneOf": [
+        { "$int": [-3, 3] }, { "$string": ["ab1", 2] }, true, null, { "val": [] }, { "val": "n" },
+        { "+": { "$list": [{ "$ref": "any" }, 0, 3] } },
+        { "*": { "$list": [{ "$ref": "any" }, 0, 3] } },
+        { "cat": { "$list": [{ "$ref": "any" }, 0, 3] } },
+        { "max": { "$list": [{ "$ref": "any" }, 0, 3] } },
+        { "and": { "$list": [{ "$ref": "any" }, 0, 3] } },
+        { "or": { "$list": [{ "$ref": "any" }, 0, 3] } },
+        { "if": { "$list": [{ "$ref": "any" }, 0, 3] } },
+        { "??": { "$list": [{ "$ref": "any" }, 0, 3] } },
+        { "===": [{ "$ref": "any" }, { "$ref": "any" }] },
+        { "<": [{ "$ref": "any" }, { "$ref": "any" }] },
+        { "!": [{ "$ref": "any" }] },
+        { "!!": [{ "$ref": "any" }] },
+        { "some": [{ "$ref": "list" }, { "$ref": "any" }] },
+        { "all": [{ "$ref": "list" }, { "$ref": "any" }] },
+        { "in": [{ "$ref": "any" }, { "$ref": "list" }] },
+        { "reduce": [{ "$ref": "list" }, { "$ref": "any" }, { "$ref": "any" }] },
+        { "try": [{ "$ref": "any" }, { "$ref": "any" }] },
+        { "$ref": "list" }
+      ] }
+    },
+    "data": { "n": { "$int": [-9, 9] }, "list": { "$list": [{ "$int": [-9, 9] }, 0, 5] } },
+    "rule": { "$ref": "any" },
+    "errors": "any",
+    "runs": 3000,
+    "snapshot": 20
+  }
+]

@@ -39,17 +39,17 @@ export async function map (arr, iter) {
   return result
 }
 
-export async function reduce (arr, iter, defaultValue, maxDepth = 0) {
+export async function reduce (arr, iter, defaultValue, maxDepth = 0, engine) {
   if (arr.length === 0) {
     if (typeof defaultValue !== 'undefined') return defaultValue
     throw new Error('Array has no elements.')
   }
 
   const start = typeof defaultValue === 'undefined' ? 1 : 0
-  let data = assertAllowedDepth(start ? arr[0] : defaultValue, maxDepth)
+  let data = assertAllowedDepth(start ? arr[0] : defaultValue, maxDepth, engine)
 
   for (let i = start; i < arr.length; i++) {
-    data = assertAllowedDepth(await iter(data, arr[i]), maxDepth)
+    data = assertAllowedDepth(await iter(data, arr[i]), maxDepth, engine)
   }
 
   return data

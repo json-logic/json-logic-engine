@@ -9,7 +9,7 @@ import ts from 'typescript'
 
 /** The names that the engines and operators import from modules which the slim build leaves out. */
 const STUBS = {
-  'compiler.js': ['build', 'buildAsync', 'buildString', 'processBuiltString', 'temporary', 'isDeepSync'],
+  'compiler.js': ['build', 'buildAsync', 'buildString', 'processBuiltString', 'temporary', 'isDeepSync', 'isDeterministic'],
   'optimizer.js': ['optimize'],
   'async_optimizer.js': ['optimize']
 }
@@ -56,7 +56,7 @@ async function verify (entry) {
   const code = await result.outputs[0].text()
   if (/\beval\b|new Function|\.compile\b|compile:/.test(code)) throw new Error('The slim build contains compiler code')
   const size = gzipSync(code, { level: 9 }).length
-  if (size > 6500) throw new Error(`The slim build has grown to ${size} bytes, gzipped`)
+  if (size > 7000) throw new Error(`The slim build has grown to ${size} bytes, gzipped`)
   console.log(`slim: ${code.length} bytes minified, ${size} gzipped`)
 }
 

@@ -1,8 +1,8 @@
 // This is the synchronous version of the optimizer; which the Async one should be based on.
-import { isDeterministic } from './compiler.js'
+import { isDeterministic, isDeferrable } from './compiler.js'
 import { OriginalImpl } from './constants.js'
 import { coerceArray } from './utilities/coerceArray.js'
-import { precoerceNumber } from './utilities/downgrade.js'
+import { precoerceNumber, chargeText } from './utilities/downgrade.js'
 import { startLoop } from './utilities/limits.js'
 import { splitPathMemoized } from './utilities/splitPath.js'
 import { isUnsafeKey, hasUnsafeKey } from './utilities/safeKey.js'
@@ -26,7 +26,7 @@ function getMethod (logic, engine, methodName, above) {
 
   let args = logic[methodName]
   if ((!args || typeof args !== 'object') && !method.optimizeUnary) args = [args]
-  if (Array.isArray(args) && args.length === 1 && method.optimizeUnary && !Array.isArray(args[0])) args = args[0]
+  if (Array.isArray(args) && args.length === 1 && method.optimizeUnary && (!args[0] || typeof args[0] !== 'object')) args = args[0]
 
   if (Array.isArray(args)) {
     const optimizedArgs = args.map(l => optimize(l, engine, above))
@@ -130,7 +130,8 @@ function fold (name, root, defaultValue, engine, above) {
     const items = startLoop((typeof list === 'function' ? list(data, abv) : list) || [], engine.options.maxArrayLength, engine)
     // With nothing to combine, `reduce` answers with the initial value, and throws if there is none.
     if (Array.isArray(items) && !items.length) return typeof defaultValue === 'undefined' ? items.reduce(Boolean) : typeof initial === 'function' ? initial(data, abv) : initial
-    const total = called(method.optimizeUnary ? items : coerceArray(items), data, abv || above, engine)
+    // The list has been charged for already, so the operator is not given the engine to charge it again.
+    const total = called(method.optimizeUnary ? items : coerceArray(items), data, abv || above)
     const start = typeof defaultValue === 'undefined' ? (name === '+' ? 0 : 1) : typeof initial === 'function' ? initial(data, abv) : initial
     return called([total, start], data, abv || above, engine)
   }
@@ -162,22 +163,23 @@ function checkIdioms (logic, engine, above) {
     return engine.truthy(C) ? T : F
   }
 
-  if (logic.filter && engine.methods.filter[OriginalImpl] && Array.isArray(logic.filter) && logic.filter.length === 2) {
-    const [collection, filter] = logic.filter
-    const filterF = optimize(filter, engine, above)
-    if (typeof filterF !== 'function') return engine.truthy(filterF) ? optimize(collection, engine, above) : []
-  }
-
   // Hyper-Optimizations for Comparison Operators.
   // Own keys only: anything added to Object.prototype must not be taken for a comparison.
   for (const comparison of Object.keys(comparisons)) {
     if (logic[comparison] && Array.isArray(logic[comparison]) && engine.methods[comparison][OriginalImpl]) {
       const _comparisonFunc = comparisons[comparison]
 
+      // Long strings are charged for and checked, as they are by the operator's method.
       const comparisonFunc = comparison.length === 3
-        ? _comparisonFunc
+        ? function comparisonFunc (a, b) {
+          chargeText(a, b, engine)
+          return _comparisonFunc(a, b)
+        }
         : function comparisonFunc (a, b) {
-          if ((typeof a === 'string' || a === null) && (typeof b === 'string' || b === null)) return _comparisonFunc(a, b)
+          if ((typeof a === 'string' || a === null) && (typeof b === 'string' || b === null)) {
+            chargeText(a, b, engine)
+            return _comparisonFunc(a, b)
+          }
           if (Number.isNaN(+precoerceNumber(a))) throw NaN
           if (Number.isNaN(+precoerceNumber(b)) && a !== null) throw NaN
           return _comparisonFunc(+a, +b)
@@ -239,6 +241,35 @@ function isFold (mapper, name, engine) {
   return (first === 'accumulator' && second === 'current') || (first === 'current' && second === 'accumulator')
 }
 
+function optimizeOperation (logic, engine, above) {
+  const idiomEnhancement = checkIdioms(logic, engine, above)
+  if (typeof idiomEnhancement !== 'undefined') return idiomEnhancement
+
+  const keys = Object.keys(logic)
+  const methodName = keys[0]
+
+  if (keys.length === 0) return logic
+
+  const isData = engine.isData(logic, methodName)
+  if (isData) return () => logic
+
+  // eslint-disable-next-line no-throw-literal
+  if (keys.length > 1) throw { type: 'Unknown Operator' }
+
+  // If we have a deterministic function, we can just return the result of the evaluation,
+  // basically inlining the operation.
+  const deterministic = !engine.disableInline && isDeterministic(logic, engine, { engine })
+
+  if (engine.methods[methodName]) {
+    const result = getMethod(logic, engine, methodName, above)
+    if (deterministic) return result()
+    return result
+  }
+
+  // eslint-disable-next-line no-throw-literal
+  throw { type: 'Unknown Operator', key: methodName }
+}
+
 /**
  * Processes the logic for the engine once so that it doesn't need to be traversed again.
  * @param {*} logic
@@ -254,32 +285,13 @@ export function optimize (logic, engine, above = []) {
   };
 
   if (logic && typeof logic === 'object') {
-    const idiomEnhancement = checkIdioms(logic, engine, above)
-    if (typeof idiomEnhancement !== 'undefined') return idiomEnhancement
-
-    const keys = Object.keys(logic)
-    const methodName = keys[0]
-
-    if (keys.length === 0) return logic
-
-    const isData = engine.isData(logic, methodName)
-    if (isData) return () => logic
-
-    // eslint-disable-next-line no-throw-literal
-    if (keys.length > 1) throw { type: 'Unknown Operator' }
-
-    // If we have a deterministic function, we can just return the result of the evaluation,
-    // basically inlining the operation.
-    const deterministic = !engine.disableInline && isDeterministic(logic, engine, { engine })
-
-    if (engine.methods[methodName]) {
-      const result = getMethod(logic, engine, methodName, above)
-      if (deterministic) return result()
-      return result
+    try {
+      return optimizeOperation(logic, engine, above)
+    } catch (error) {
+      // Raised only if this part of the rule runs: see `isDeferrable`.
+      if (!isDeferrable(error)) throw error
+      return () => { throw error }
     }
-
-    // eslint-disable-next-line no-throw-literal
-    throw { type: 'Unknown Operator', key: methodName }
   }
 
   return logic
