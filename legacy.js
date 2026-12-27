@@ -180,7 +180,8 @@ const legacyMethods = {
       return missing
     },
     compile: (data, buildState) => {
-      if (!Array.isArray(data)) return false
+      // The method charges for the keys, so a long list of them is left to it.
+      if (!Array.isArray(data) || data.length > 64) return false
       if (data.length === 0) return buildState.compile`[]`
       // Only keys that are known now; a key that is worked out when the rule runs is left to the method.
       if (!data.every(key => typeof key === 'string' || typeof key === 'number')) return false
@@ -215,8 +216,9 @@ const legacyMethods = {
       return missing
     },
     compile: ([needCount, options], buildState) => {
-      // A count or a key that is worked out when the rule runs is left to the method, which checks it.
-      if (!Array.isArray(options) || (needCount && typeof needCount === 'object') || options.some(key => key && typeof key === 'object')) return false
+      // A count or a key that is worked out when the rule runs is left to the method, which checks it, and a long list of
+      // keys is left to it to be charged for.
+      if (!Array.isArray(options) || options.length > 64 || (needCount && typeof needCount === 'object') || options.some(key => key && typeof key === 'object')) return false
       let compilation = legacyMethods.missing.compile(options, buildState)
       if (!compilation) compilation = buildState.compile`engine.methods.missing.method(${{ [Compiled]: JSON.stringify(options) }}, context)`
       return buildState.compile`${options.length} - (prev = ${compilation}).length < ${needCount} ? prev : []`

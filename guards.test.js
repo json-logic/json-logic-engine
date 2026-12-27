@@ -898,3 +898,22 @@ describe('costs that grow with the size of what is handled', () => {
     }
   }
 })
+
+describe('a long list of keys written into a rule is charged for each time', () => {
+  const tooMany = { type: 'Exceeded Allowed Iterations' }
+  const keys = Array.from({ length: 1000 }, (_, i) => 'k' + i)
+  const data = { many: Array.from({ length: 2000 }, (_, i) => i) }
+  const each = (action) => ({ map: [{ val: 'many' }, { '!': action }] })
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        for (const rule of [{ missing: keys }, { missing_some: [1, keys] }]) {
+          await assert.rejects(evaluate(create(), each(rule), data), tooMany, Object.keys(rule)[0])
+        }
+        assert.deepStrictEqual(await evaluate(create(), { missing: keys }, { k0: 1 }), keys.slice(1))
+        assert.deepStrictEqual(await evaluate(create(), { missing_some: [1, keys] }, { k0: 1 }), [])
+      })
+    }
+  }
+})
