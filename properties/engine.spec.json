@@ -1,0 +1,102 @@
+[
+  {
+    "name": "brackets around a list keep it as one argument",
+    "data": { "list": { "$list": [{ "$int": [-2, 2] }, 0, 3] } },
+    "rule": { "!!": [{ "val": "list" }] },
+    "holds": { "===": [{ "val": "result" }, { "!==": [{ "length": { "val": ["data", "list"] } }, 0] }] }
+  },
+  {
+    "name": "cat writes a bracketed list as it writes anything else",
+    "data": { "list": { "$list": [{ "$int": [0, 9] }, 0, 4] } },
+    "rule": { "cat": [{ "val": "list" }] },
+    "equals": { "cat": [{ "merge": [{ "val": "list" }] }] }
+  },
+  {
+    "name": "some can read the position of an item",
+    "data": { "list": { "$list": [{ "$int": [0, 3] }, 0, 4] } },
+    "rule": { "some": [{ "val": "list" }, { "val": [[1], "index"] }] },
+    "holds": { "===": [{ "val": "result" }, { ">": [{ "length": { "val": ["data", "list"] } }, 1] }] }
+  },
+  {
+    "name": "none is the opposite of some",
+    "let": {
+      "test": { "$oneOf": [
+        { ">": [{ "val": [] }, { "$int": [-3, 3] }] },
+        { "===": [{ "val": [] }, { "$int": [-3, 3] }] },
+        { "val": [] },
+        { "val": [[1], "index"] },
+        { "$bool": true }
+      ] }
+    },
+    "data": { "list": { "$list": [{ "$int": [-3, 3] }, 0, 4] } },
+    "rule": { "none": [{ "val": "list" }, { "$get": "test" }] },
+    "equals": { "!": [{ "some": [{ "val": "list" }, { "$get": "test" }] }] }
+  },
+  {
+    "name": "try falls back when text is not a number",
+    "let": { "fallback": { "$int": [-5, 5] } },
+    "data": { "text": { "$string": ["ab", 3] } },
+    "rule": { "try": [{ "$oneOf": [
+      { "-": { "val": "text" } },
+      { "+": [{ "val": "text" }, 1] },
+      { "*": [{ "val": "text" }, 2] },
+      { ">": [{ "val": "text" }, 0] }
+    ] }, { "$get": "fallback" }] },
+    "holds": { "or": [
+      { "===": [{ "val": ["data", "text"] }, ""] },
+      { "===": [{ "val": "error" }, null] }
+    ] }
+  },
+  {
+    "name": "reading data never hands back a function",
+    "let": {
+      "key": { "$oneOf": ["k", "toString", "valueOf", "constructor", "__proto__", "hasOwnProperty", "length"] }
+    },
+    "data": { "object": { "k": { "$int": [0, 3] } } },
+    "rule": { "$oneOf": [
+      { "val": ["object", { "$get": "key" }] },
+      { "val": { "$get": "key" } },
+      { "get": [{ "val": "object" }, { "$get": "key" }] }
+    ] },
+    "snapshot": 20
+  },
+  {
+    "name": "arithmetic on numbers agrees in every mode",
+    "define": {
+      "number": { "$oneOf": [
+        { "$int": [-4, 4] },
+        { "val": "a" },
+        { "val": "b" },
+        { "+": [{ "$ref": "number" }, { "$ref": "number" }] },
+        { "-": [{ "$ref": "number" }, { "$ref": "number" }] },
+        { "*": [{ "$ref": "number" }, { "$ref": "number" }] },
+        { "max": [{ "$ref": "number" }, { "$ref": "number" }] },
+        { "if": [{ "<": [{ "$ref": "number" }, { "$ref": "number" }] }, { "$ref": "number" }, { "$ref": "number" }] }
+      ] }
+    },
+    "data": { "a": { "$int": [-9, 9] }, "b": { "$int": [-9, 9] } },
+    "rule": { "$ref": "number" },
+    "runs": 300
+  },
+  {
+    "name": "a reduce adds up like a sum",
+    "data": { "list": { "$list": [{ "$int": [-50, 50] }, 1, 6] } },
+    "rule": { "reduce": [{ "val": "list" }, { "+": [{ "val": "accumulator" }, { "val": "current" }] }, 0] },
+    "equals": { "+": { "val": "list" } }
+  },
+  {
+    "name": "nested loops stop at the budget",
+    "options": { "maxIterations": 50 },
+    "data": { "list": { "$list": [{ "$int": [0, 1] }, 0, 12] } },
+    "rule": { "map": [{ "val": "list" }, { "map": [{ "val": [[2], "list"] }, { "val": [] }] }] },
+    "holds": { "===": [
+      { "val": "error" },
+      { "if": [
+        { ">": [{ "*": [{ "length": { "val": ["data", "list"] } }, { "+": [{ "length": { "val": ["data", "list"] } }, 1] }] }, 50] },
+        "Exceeded Allowed Iterations",
+        null
+      ] }
+    ] },
+    "snapshot": 6
+  }
+]
