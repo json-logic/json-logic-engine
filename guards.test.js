@@ -825,3 +825,29 @@ describe('some, all, none, get, pipe and negation agree across modes', () => {
     }
   })
 })
+
+describe('data lookups do not return functions unless they are allowed', () => {
+  const data = { obj: { k: 1 }, list: [1] }
+  const lookups = [
+    { val: 'toString' },
+    { val: ['toString'] },
+    { val: ['obj', 'toString'] },
+    { var: 'toString' },
+    { var: 'obj.toString' },
+    { get: [{ val: 'obj' }, 'toString'] },
+    { val: { cat: ['to', 'String'] } },
+    { map: [{ val: 'list' }, { val: 'toString' }] },
+    { map: [{ val: 'list' }, { val: [[2], 'toString'] }] }
+  ]
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}`, async () => {
+        for (const rule of lookups) {
+          const result = await evaluate(create(), rule, data)
+          assert.strictEqual(Array.isArray(result) ? result[0] : result, null, JSON.stringify(rule))
+        }
+      })
+    }
+  }
+})

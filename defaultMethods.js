@@ -524,6 +524,7 @@ const defaultMethods = {
         if (context === null || context === undefined) return null
         const result = read(context, args)
         if (typeof result === 'undefined') return null
+        if (typeof result === 'function' && !engine.allowFunctions) return unFound
         return result
       }
       let result = context
