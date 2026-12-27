@@ -7,7 +7,7 @@ import declareSync from './utilities/declareSync.js'
 import { build, buildString, processBuiltString, temporary } from './compiler.js'
 import chainingSupported from './utilities/chainingSupported.js'
 import legacyMethods from './legacy.js'
-import { precoerceNumber, assertAllowedDepth, assertKey, assertNotList, contains, containsWithin, assertResult, chargeObject, shortText } from './utilities/downgrade.js'
+import { precoerceNumber, assertAllowedDepth, assertKey, assertNotList, contains, containsWithin, assertResult, chargeObject, shortText, errorType } from './utilities/downgrade.js'
 import { assertString, chargeString, mergeArrays, startLoop, joinList } from './utilities/limits.js'
 import { readable, read, allStaticSafeKeys } from './utilities/safeKey.js'
 
@@ -361,7 +361,7 @@ const defaultMethods = {
       for (let i = 0; i < arr.length; i++) {
         try {
           // Todo: make this message thing more robust.
-          if (lastError) item = runOptimizedOrFallback(arr[i], engine, { type: lastError.type || lastError.error || lastError.message || lastError.constructor.name }, [null, context, above])
+          if (lastError) item = runOptimizedOrFallback(arr[i], engine, { type: errorType(lastError) }, [null, context, above])
           else item = runOptimizedOrFallback(arr[i], engine, context, above)
           return item
         } catch (e) {
@@ -380,7 +380,7 @@ const defaultMethods = {
       for (let i = 0; i < arr.length; i++) {
         try {
           // Todo: make this message thing more robust.
-          if (lastError) item = await engine.run(arr[i], { type: lastError.type || lastError.error || lastError.message || lastError.constructor.name }, { above: [null, _1, _2] })
+          if (lastError) item = await engine.run(arr[i], { type: errorType(lastError) }, { above: [null, _1, _2] })
           else item = await engine.run(arr[i], _1, { above: _2 })
           return item
         } catch (e) {
@@ -403,10 +403,12 @@ const defaultMethods = {
 
       try {
         // This is a very specific optimization to speed up the common case of trying to coerce a value to a number, and falling back to a different value.
-        if (data[0] && typeof data[0] === 'object' && '+' in data[0] && data.length > 1) {
-          res = buildState.compile`((context, above) => { try { const precoerceNumber = shortText; return Number.isNaN(prev = ${data[0]}) ? ${data[1]} : prev  } catch(err) { above = [null, context, above]; context = { type: err.type || err.message || err.toString() }; `
+        // Only for a constant fallback: anything else would be compiled a second time below, doubling the work at every level of
+        // nesting, and belongs in the `catch`, where it reads the error rather than the data.
+        if (data[0] && typeof data[0] === 'object' && '+' in data[0] && data.length > 1 && (!data[1] || typeof data[1] !== 'object')) {
+          res = buildState.compile`((context, above) => { try { const precoerceNumber = shortText; return Number.isNaN(prev = ${data[0]}) ? ${data[1]} : prev  } catch(err) { above = [null, context, above]; context = { type: errorType(err) }; `
         } else {
-          res = buildState.compile`((context, above) => { try { return ${data[0]} } catch(err) { above = [null, context, above]; context = { type: err.type || err.message || err.toString() }; `
+          res = buildState.compile`((context, above) => { try { return ${data[0]} } catch(err) { above = [null, context, above]; context = { type: errorType(err) }; `
         }
       } catch (err) {
         // eslint-disable-next-line no-ex-assign
@@ -418,7 +420,7 @@ const defaultMethods = {
         for (let i = 1; i < data.length; i++) {
           try {
             if (i === data.length - 1) res = buildState.compile`${res} try { return ${data[i]} } catch(err) { throw err; } `
-            else res = buildState.compile`${res} try { return ${data[i]} } catch(err) { context = { type: err.type || err.message || err.toString() }; } `
+            else res = buildState.compile`${res} try { return ${data[i]} } catch(err) { context = { type: errorType(err) }; } `
           } catch (err) {
             // eslint-disable-next-line no-ex-assign
             if (Number.isNaN(err)) err = { type: 'NaN' }

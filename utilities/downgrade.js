@@ -1,4 +1,14 @@
 /**
+ * What `try` tells the next branch about an error. A thrown value is never written out as text: a small list can share
+ * other lists many times over, and take practically forever to write.
+ * @param {any} error
+ */
+export function errorType (error) {
+  if (!error || typeof error !== 'object') return String(error)
+  return error.type || error.error || error.message || (error.constructor && error.constructor.name)
+}
+
+/**
  * For a value that is about to be read as a number. Reading takes time in proportion to the length, and a loop can read
  * the same text many times over; nothing that long is a number anyway, so it is treated as not being one.
  * @param {any} item
@@ -102,7 +112,7 @@ export function assertResult (result, depthAllowed, engine) {
   for (let i = 0; i < result.length; i++) {
     const value = result[i]
     if (typeof value === 'string') {
-      if (value.length > 65536) total += value.length >>> 9
+      if (value.length > 1024) total += value.length >>> 9
     } else if (typeof value === 'object' && value) {
       // eslint-disable-next-line no-throw-literal
       if (depthAllowed === 0) throw { type: 'Exceeded Allowed Depth' }
@@ -113,8 +123,13 @@ export function assertResult (result, depthAllowed, engine) {
         else if (checked.has(value)) continue
         checked.add(value)
       }
-      if (Array.isArray(value)) assertAllowedDepth(value, depthAllowed - 1)
-      else chargeRecord(value, depthAllowed - 1, engine)
+      if (Array.isArray(value)) {
+        assertAllowedDepth(value, depthAllowed - 1)
+        // A short list can hold long strings too. (A long one is charged for by its length, above.)
+        if (value.length <= 64) {
+          for (let j = 0; j < value.length; j++) if (typeof value[j] === 'string' && value[j].length > 1024) total += value[j].length >>> 9
+        }
+      } else chargeRecord(value, depthAllowed - 1, engine)
     }
   }
   if (total) engine.charge(total)
@@ -135,7 +150,7 @@ function chargeRecord (record, depthAllowed, engine) {
     keys++
     const value = record[key]
     if (typeof value === 'string') {
-      if (value.length > 65536) total += value.length >>> 9
+      if (value.length > 1024) total += value.length >>> 9
     } else if (typeof value === 'object' && value) {
       // eslint-disable-next-line no-throw-literal
       if (depthAllowed === 0) throw { type: 'Exceeded Allowed Depth' }
@@ -159,7 +174,7 @@ export function chargeObject (result, engine) {
   for (let i = 0; i < values.length; i++) {
     const value = values[i]
     if (typeof value === 'string') {
-      if (value.length > 65536) total += value.length >>> 9
+      if (value.length > 1024) total += value.length >>> 9
     } else if (Array.isArray(value) && value.length > 64) total += value.length
   }
   if (total) engine.charge(total)
@@ -181,6 +196,8 @@ export function assertKey (key, engine) {
   }
   // eslint-disable-next-line no-throw-literal
   if (length > 4096) throw { type: 'Invalid Arguments' }
+  // Splits longer than this are not remembered, so each use pays for one again.
+  if (length > 256) engine.charge(length >>> 6)
   if (Array.isArray(key) && engine.options.maxDepth !== Infinity) assertAllowedDepth(key, 0)
   return key
 }

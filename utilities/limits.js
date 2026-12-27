@@ -33,7 +33,7 @@ export function assertString (text, max) {
  */
 export function chargeString (text, max, engine) {
   assertString(text, max)
-  if (text.length > 65536) engine.charge(text.length >>> 9)
+  if (text.length > 1024) engine.charge(text.length >>> 9)
   return text
 }
 

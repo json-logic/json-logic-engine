@@ -96,11 +96,10 @@ class LogicEngine {
         if ('size' in value && value.size === 0) return false
       }
       if (value.constructor.name === 'Object') {
-        // Listing the keys takes as long as there are keys, and a rule can test the same object over and over. A rule that
-        // is prepared ahead of time cannot hold a large one; with optimization off there is no such check, so it is charged.
+        // Listing the keys takes as long as there are keys, and a rule can test the same object over and over.
         const count = Object.keys(value).length
         // @ts-ignore The engine inside an asynchronous one has a `parent`.
-        if (count > 64 && this.disableInterpretedOptimization && (this.evaluating || (this.parent && this.parent.evaluating))) this.charge(count)
+        if (count > 64 && (this.evaluating || (this.parent && this.parent.evaluating))) this.charge(count)
         return count > 0
       }
     }

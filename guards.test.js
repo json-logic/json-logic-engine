@@ -549,7 +549,7 @@ describe('maxDepth on what `map` and `pipe` return', () => {
 
 describe('long `cat` results are charged for', () => {
   const tooMany = { type: 'Exceeded Allowed Iterations' }
-  const data = { short: 'x'.repeat(65536), long: 'x'.repeat(512000) }
+  const data = { short: 'x'.repeat(1024), long: 'x'.repeat(512000) }
 
   for (const [name, create] of configs) {
     for (const [mode, evaluate] of modes) {
@@ -847,6 +847,53 @@ describe('data lookups do not return functions unless they are allowed', () => {
           const result = await evaluate(create(), rule, data)
           assert.strictEqual(Array.isArray(result) ? result[0] : result, null, JSON.stringify(rule))
         }
+      })
+    }
+  }
+})
+
+describe('costs that grow with the size of what is handled', () => {
+  const tooMany = { type: 'Exceeded Allowed Iterations' }
+  const many = Array.from({ length: 10000 }, (_, i) => i)
+  const data = {
+    x: 'a',
+    many,
+    text: 'y'.repeat(65536),
+    path: '.'.repeat(4096),
+    object: Object.fromEntries(many.map(i => ['k' + i, 1]))
+  }
+  const each = (action) => ({ map: [{ val: 'many' }, action] })
+  const text = { val: [[2], 'text'] }
+  const attacks = {
+    'long strings made by cat and kept by map': each({ cat: [text, 'z'] }),
+    'long strings in short lists': each([text, text]),
+    'a large object from the data, tested over and over': each({ '!!': [{ val: [[2], 'object'] }] }),
+    'long keys given to missing': each({ missing: [{ val: [[2], 'path'] }] }),
+    'a long path that is worked out again and again': each({ var: { val: [[2], 'path'] } })
+  }
+  const nested = (depth) => depth ? { try: [{ '+': { val: 'x' } }, nested(depth - 1)] } : { val: 'type' }
+  const shared = Array.from({ length: 40 }, () => [[{ val: [] }, { val: [] }]])
+
+  for (const [name, create] of configs) {
+    for (const [mode, evaluate] of modes) {
+      test(`${name} ${mode}: is charged for`, async () => {
+        for (const [attack, rule] of Object.entries(attacks)) await assert.rejects(evaluate(create({ maxIterations: 100000 }), rule, data), tooMany, attack)
+      })
+
+      test(`${name} ${mode}: nested try is compiled once per branch`, async () => {
+        assert.strictEqual(await evaluate(create(), nested(1), data), 'NaN')
+        // The second branch reads the error, which has no `x`: that is 0, and ends the search.
+        assert.strictEqual(await evaluate(create(), nested(40), data), 0)
+      })
+
+      test(`${name} ${mode}: try falls back to what the error says, not to the data`, async () => {
+        assert.strictEqual(await evaluate(create(), { try: [{ '+': { val: 'x' } }, { val: 'x' }] }, data), null)
+        assert.strictEqual(await evaluate(create(), { try: [{ '+': { val: 'x' } }, 5] }, data), 5)
+      })
+
+      test(`${name} ${mode}: a thrown value is not written out`, async () => {
+        const rule = { try: [{ pipe: [[1, 2], ...shared, { throw: { val: [] } }] }, { val: 'type' }] }
+        assert.strictEqual(await evaluate(create(), rule, data), 'Array')
       })
     }
   }
